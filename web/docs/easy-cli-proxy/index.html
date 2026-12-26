@@ -5,13 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Use account subscriptions through EasyCLIProxyAPI — WebBrain User Guide</title>
   <meta name="description" content="Connect WebBrain to EasyCLIProxyAPI's local OpenAI-compatible endpoint, with setup steps and clear executable, OAuth, account, and network risk boundaries.">
-  <link rel="canonical" href="https://webbrain.one/docs/easy-cli-proxy/">
-  <link rel="alternate" hreflang="en" href="https://webbrain.one/docs/easy-cli-proxy/">
-  <link rel="alternate" hreflang="zh" href="https://webbrain.one/docs/zh/easy-cli-proxy/">
-  <link rel="alternate" hreflang="x-default" href="https://webbrain.one/docs/easy-cli-proxy/">
-  <link rel="icon" href="/favicon.png">
+  <link rel="canonical" href="https://webbrain.one/docs/easy-cli-proxy/"><link rel="alternate" hreflang="en" href="https://webbrain.one/docs/easy-cli-proxy/"><link rel="alternate" hreflang="hi" href="https://webbrain.one/docs/hi/easy-cli-proxy/"><link rel="alternate" hreflang="zh" href="https://webbrain.one/docs/zh/easy-cli-proxy/"><link rel="alternate" hreflang="ar" href="https://webbrain.one/docs/ar/easy-cli-proxy/"><link rel="alternate" hreflang="nl" href="https://webbrain.one/docs/nl/easy-cli-proxy/"><link rel="alternate" hreflang="tl" href="https://webbrain.one/docs/tl/easy-cli-proxy/"><link rel="alternate" hreflang="fr" href="https://webbrain.one/docs/fr/easy-cli-proxy/"><link rel="alternate" hreflang="de" href="https://webbrain.one/docs/de/easy-cli-proxy/"><link rel="alternate" hreflang="id" href="https://webbrain.one/docs/id/easy-cli-proxy/"><link rel="alternate" hreflang="es" href="https://webbrain.one/docs/es/easy-cli-proxy/"><link rel="alternate" hreflang="tr" href="https://webbrain.one/docs/tr/easy-cli-proxy/"><link rel="alternate" hreflang="x-default" href="https://webbrain.one/docs/easy-cli-proxy/"><link rel="icon" href="/favicon.png">
   <script>try{document.documentElement.dataset.theme=localStorage.getItem('webbrain-theme')||'dark'}catch(_){}</script>
-  <link rel="stylesheet" href="/docs/assets/docs.css?v=20261028">
+  <link rel="stylesheet" href="/docs/assets/docs.css?v=20261213">
   <!-- Plausible analytics: start -->
   <!-- Privacy-friendly analytics by Plausible -->
   <script async src="https://157.230.3.9.sslip.io/js/pa-omp0F7DsOXM4sGKR50l7S.js"></script>
@@ -51,6 +47,35 @@
     .wb-footer-copy { margin: 0; }
     .wb-footer-copy a { color: var(--wb-footer-text); font-weight: 650; text-decoration: none; }
     .wb-footer-links { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+    /* "Use cases" drop-up: a footer link that opens the list of use-case pages. */
+    .wb-footer-usecases { position: relative; }
+    .wb-footer-usecases > summary {
+      list-style: none; cursor: pointer; color: var(--wb-footer-dim); font-weight: 600;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .wb-footer-usecases > summary::-webkit-details-marker { display: none; }
+    .wb-footer-usecases > summary:hover { color: var(--wb-footer-text); }
+    .wb-footer-usecases-caret { font-size: 10px; opacity: 0.7; }
+    .wb-footer-usecases[open] .wb-footer-usecases-caret { transform: rotate(180deg); }
+    .wb-footer-usecases-list {
+      position: absolute; bottom: calc(100% + 8px); inset-inline-start: 0; z-index: 20;
+      display: grid; width: 324px; max-height: 60vh; overflow-y: auto;
+      padding: 6px; border: 1px solid var(--wb-footer-line); border-radius: 12px;
+      background: var(--wb-footer-bg, var(--bg-card, #111827)); box-shadow: 0 10px 30px rgba(0,0,0,0.28);
+    }
+    /* Pages that define neither --wb-footer-bg nor --bg-card (e.g. the light
+       Desktop chooser) still need a light drop-up behind light-mode text. */
+    :root[data-theme="light"] .wb-footer-usecases-list {
+      background: var(--wb-footer-bg, var(--bg-card, #ffffff));
+    }
+    .wb-footer .wb-footer-usecases-list a {
+      padding: 7px 10px; border-radius: 7px; color: var(--wb-footer-text); font-size: 13px;
+    }
+    .wb-footer-usecases-list a:hover { background: var(--wb-footer-line); }
+    @media (max-width: 640px) {
+      .wb-footer-usecases[open] { flex-basis: 100%; }
+      .wb-footer-usecases-list { position: static; margin-top: 8px; width: auto; }
+    }
     .wb-footer-social { display: flex; align-items: center; gap: 8px; }
     .wb-footer-links a { color: var(--wb-footer-dim); font-weight: 600; text-decoration: none; }
     .wb-footer a:hover { color: var(--wb-footer-text); text-decoration: none; }
@@ -69,9 +94,9 @@
 </head>
 <body class="doc-page">
   <a class="skip-link" href="#main">Skip to content</a>
-  <header class="site-header"><div class="header-inner"><a class="brand" href="/"><img src="/logo-github.png" alt=""><span>WebBrain</span><span class="brand-docs">User guide</span></a><nav class="top-nav" aria-label="Primary"><a href="/">Home</a><a href="/docs/" aria-current="page">Docs</a><a href="/blog/">Blog</a><a href="https://github.com/webbrain-one/webbrain">GitHub</a></nav><div class="header-tools"><a class="lang-switch" href="/docs/zh/easy-cli-proxy/" aria-label="Read in Chinese"><span class="active">EN</span><span>中文</span></a><button class="icon-button" type="button" data-theme-toggle aria-label="Use light theme">☀</button><button class="sidebar-toggle" type="button" data-sidebar-toggle aria-expanded="false" aria-label="Open documentation menu">☰</button></div></div></header>
+  <header class="site-header"><div class="header-inner"><a class="brand" href="/"><img src="/logo-github.png" alt=""><span>WebBrain</span><span class="brand-docs">User guide</span></a><nav class="top-nav" aria-label="Primary"><a href="/">Home</a><a href="/docs/" aria-current="page">Docs</a><a href="/blog/">Blog</a><a href="https://github.com/webbrain-one/webbrain">GitHub</a></nav><div class="header-tools"><label class="lang-switch"><select data-docs-language aria-label="Switch language"><option value="/docs/easy-cli-proxy/" selected>English</option><option value="/docs/hi/easy-cli-proxy/">हिन्दी</option><option value="/docs/zh/easy-cli-proxy/">中文</option><option value="/docs/ar/easy-cli-proxy/">العربية</option><option value="/docs/nl/easy-cli-proxy/">Nederlands</option><option value="/docs/tl/easy-cli-proxy/">Filipino</option><option value="/docs/fr/easy-cli-proxy/">Français</option><option value="/docs/de/easy-cli-proxy/">Deutsch</option><option value="/docs/id/easy-cli-proxy/">Bahasa Indonesia</option><option value="/docs/es/easy-cli-proxy/">Español</option><option value="/docs/tr/easy-cli-proxy/">Türkçe</option></select></label><button class="icon-button" type="button" data-theme-toggle aria-label="Use light theme">☀</button><button class="sidebar-toggle" type="button" data-sidebar-toggle aria-expanded="false" aria-label="Open documentation menu">☰</button></div></div></header>
   <div class="docs-shell">
-    <aside class="docs-sidebar" aria-label="Documentation"><div class="sidebar-group"><div class="sidebar-label">Start here</div><nav><a href="/docs/">Overview</a><a href="/docs/faq/">FAQ</a></nav></div><div class="sidebar-group"><div class="sidebar-label">Use WebBrain</div><nav><a href="/docs/settings/">Settings, explained</a><a href="/docs/providers/">Providers &amp; models</a><a href="/companion/">WebBrain Companion</a><a href="/docs/easy-cli-proxy/" aria-current="page">Subscription proxy</a><a href="/docs/safety/">Modes, safety &amp; privacy</a><a href="/docs/apocalypse-mode/">Apocalypse Mode</a><a href="/docs/formats/">Exports &amp; workflows</a><a href="/docs/mcp/">MCP server</a><a href="/docs/lm-studio/">LM Studio plugin</a><a href="/docs/ollama/">Ollama</a></nav></div><div class="sidebar-group"><div class="sidebar-label">On your website</div><nav><a href="/docs/websites/">WebBrain for websites</a></nav></div><div class="sidebar-group"><div class="sidebar-label">For builders</div><nav><a href="https://github.com/webbrain-one/webbrain/blob/main/docs/providers-and-models.md">Provider internals ↗</a></nav></div><div class="sidebar-group"><div class="sidebar-label">Community</div><nav><a href="https://discord.gg/cgC325ssfw">Discord Support</a></nav></div></aside>
+    <aside class="docs-sidebar" aria-label="Documentation"><div class="sidebar-group"><div class="sidebar-label">Start here</div><nav><a href="/docs/">Overview</a><a href="/docs/faq/">FAQ</a></nav></div><div class="sidebar-group"><div class="sidebar-label">Use WebBrain</div><nav><a href="/docs/settings/">Settings, explained</a><a href="/docs/shortcuts/">Keyboard shortcuts</a><a href="/docs/providers/">Providers &amp; models</a><a href="/companion/">WebBrain Companion</a><a href="/docs/easy-cli-proxy/" aria-current="page">Subscription proxy</a><a href="/docs/safety/">Modes, safety &amp; privacy</a><a href="/docs/apocalypse-mode/">Apocalypse Mode</a><a href="/docs/formats/">Exports &amp; workflows</a><a href="/docs/google-workspace/">Google Workspace</a><a href="/docs/mcp/">MCP server</a><a href="/docs/omarchy/">Omarchy</a><a href="/docs/lm-studio/">LM Studio plugin</a><a href="/docs/ollama/">Ollama</a></nav></div><div class="sidebar-group"><div class="sidebar-label">Compass</div><nav><a href="/docs/deepseek-harness/">DeepSeek Harness</a><a href="/docs/coding-agents/">Coding agents</a></nav></div><div class="sidebar-group"><div class="sidebar-label">On your website</div><nav><a href="/docs/websites/">WebBrain for websites</a></nav></div><div class="sidebar-group"><div class="sidebar-label">For builders</div><nav><a href="https://github.com/webbrain-one/webbrain/blob/main/docs/providers-and-models.md">Provider internals ↗</a></nav></div><div class="sidebar-group"><div class="sidebar-label">Community</div><nav><a href="https://discord.gg/cgC325ssfw">Discord Support</a></nav></div></aside>
     <main class="doc-main" id="main">
       <div class="breadcrumb"><a href="/docs/">Docs</a> / <a href="/docs/providers/">Providers &amp; models</a> / Subscription proxy</div>
       <section class="doc-hero"><div class="eyebrow">Independent local compatibility path</div><h1>Bring an account, not an API key—without pretending the trust boundary disappears.</h1><p class="lede">EasyCLIProxyAPI can expose supported provider accounts through one local OpenAI-compatible endpoint. WebBrain can use that endpoint, but it does not build, audit, distribute, or endorse the proxy executable.</p><p class="meta">Last verified 26 August 2026 · EasyCLIProxyAPI v0.2.62</p></section>
@@ -94,7 +119,7 @@
 
       <section class="doc-section" id="flow"><h2>The boundary in one line</h2><div class="bridge-map" aria-label="Request path from WebBrain to the model provider"><div class="bridge-node"><strong>WebBrain</strong><span>browser extension</span></div><div class="bridge-arrow" aria-hidden="true">→</div><div class="bridge-node local"><strong>127.0.0.1:8317</strong><span>EasyCLIProxyAPI + CLIProxyAPI</span></div><div class="bridge-arrow" aria-hidden="true">→</div><div class="bridge-node"><strong>Provider account</strong><span>remote inference and account rules</span></div></div><p>The first connection stays on your computer. The second does not. EasyCLIProxyAPI keeps upstream OAuth material outside WebBrain; WebBrain stores only the local proxy client key you enter in Settings.</p></section>
 
-      <section class="doc-section" id="setup"><div class="eyebrow">Setup</div><h2>Connect the local endpoint</h2><ol class="step-list"><li><strong>Inspect and install upstream.</strong> Download EasyCLIProxyAPI from its GitHub release page. In <strong>Version Management</strong>, install the matching CLIProxyAPI core.</li><li><strong>Lock the proxy to loopback.</strong> Keep the listener on <code>127.0.0.1</code>, leave LAN access off, and never forward port <code>8317</code>. Replace any short or default client key with a strong random value; the exact control may appear under Advanced Settings or API Access depending on the release.</li><li><strong>Authorize only the account you intend to use.</strong> Open <strong>OAuth</strong>, choose Codex, Claude, Antigravity, Kimi, or xAI, and finish the provider page. Stop if the provider presents terms or permissions you do not accept.</li><li><strong>Start the core and copy the OpenAI-compatible URL.</strong> On Home, start the runtime and copy the OpenAI endpoint. The common default is <code>http://127.0.0.1:8317/v1</code>; trust the value displayed by your running version.</li><li><strong>Open the WebBrain Providers page.</strong> Choose <strong>More…</strong> in the side panel’s model menu, then search the LLM tab for <strong>Local OpenAI-compatible Proxy</strong>. Paste the server URL and the proxy client key—not the provider OAuth token.</li><li><strong>Load and select a model.</strong> Click <strong>Load Models</strong> and select an exposed model. WebBrain fills in <strong>Context window</strong> from the proxy’s model list, a llama.cpp server behind it, or the name of a known hosted model (128k at most); otherwise it uses 64k. It keeps a number you typed unless the server reports a smaller window, so lower it by hand if the proxy fronts a small local model that reports nothing. Enable vision only if that exact model accepts images.</li><li><strong>Save, test, then activate.</strong> Run <strong>Test Connection</strong> and require a green success result before selecting the provider for chat. Start with Ask mode on non-sensitive content.</li></ol><div class="callout warning"><strong class="callout-title">Do not use <code>0.0.0.0</code>, a LAN IP, tunnel, or public reverse proxy</strong><p>A local client key is not a safe internet-facing authentication system. Any process that obtains the key can send requests through the signed-in provider account.</p></div></section>
+      <section class="doc-section" id="setup"><div class="eyebrow">Setup</div><h2>Connect the local endpoint</h2><ol class="step-list"><li><strong>Inspect and install upstream.</strong> Download EasyCLIProxyAPI from its GitHub release page. In <strong>Version Management</strong>, install the matching CLIProxyAPI core.</li><li><strong>Lock the proxy to loopback.</strong> Keep the listener on <code>127.0.0.1</code>, leave LAN access off, and never forward port <code>8317</code>. Replace any short or default client key with a strong random value; the exact control may appear under Advanced Settings or API Access depending on the release.</li><li><strong>Authorize only the account you intend to use.</strong> Open <strong>OAuth</strong>, choose Codex, Claude, Antigravity, Kimi, or xAI, and finish the provider page. Stop if the provider presents terms or permissions you do not accept.</li><li><strong>Start the core and copy the OpenAI-compatible URL.</strong> On Home, start the runtime and copy the OpenAI endpoint. The common default is <code>http://127.0.0.1:8317/v1</code>; trust the value displayed by your running version.</li><li><strong>Open Settings → Models → LLM in WebBrain.</strong> Choose <strong>More…</strong> in the side panel’s model menu, then search the list for <strong>Local OpenAI-compatible Proxy</strong>. Paste the server URL and the proxy client key—not the provider OAuth token.</li><li><strong>Load and select a model.</strong> Click <strong>Load Models</strong> and select an exposed model. WebBrain fills in <strong>Context window</strong> from the proxy’s model list, a llama.cpp server behind it, or the name of a known hosted model (128k at most); otherwise it uses 64k. It keeps a number you typed unless the server reports a smaller window, so lower it by hand if the proxy fronts a small local model that reports nothing. Enable vision only if that exact model accepts images.</li><li><strong>Save, test, then activate.</strong> Run <strong>Test Connection</strong> and require a green success result before selecting the provider for chat. Start with Ask mode on non-sensitive content.</li></ol><div class="callout warning"><strong class="callout-title">Do not use <code>0.0.0.0</code>, a LAN IP, tunnel, or public reverse proxy</strong><p>A local client key is not a safe internet-facing authentication system. Any process that obtains the key can send requests through the signed-in provider account.</p></div></section>
 
       <section class="doc-section" id="troubleshooting"><h2>Troubleshooting by symptom</h2><div class="table-wrap"><table><thead><tr><th>Symptom</th><th>Likely cause</th><th>What to check</th></tr></thead><tbody><tr><td>Connection refused</td><td>The CLIProxyAPI core is stopped or the port changed.</td><td>Start the runtime, refresh Home, and copy the displayed OpenAI URL again.</td></tr><tr><td>Unauthorized</td><td>The WebBrain key does not match the proxy client key.</td><td>Copy the local client key again. Never paste an upstream OAuth token into WebBrain.</td></tr><tr><td>No models loaded</td><td>OAuth did not finish, the account exposes no compatible model, or upstream support changed.</td><td>Check the OAuth/account status and EasyCLIProxyAPI logs, then review its current release notes.</td></tr><tr><td>Text works but images fail</td><td>The selected alias does not accept image input.</td><td>Turn vision off or choose a model the proxy reports as vision-capable.</td></tr><tr><td>Quota or account error</td><td>The upstream account, plan, region, or provider policy rejected the request.</td><td>Stop retrying, inspect the provider account directly, and use an official API key when available.</td></tr><tr><td>Unexpected models or behavior after an update</td><td>The desktop app, core, plugin, or provider contract changed.</td><td>Compare versions, inspect release notes, and re-run Load Models and Test Connection.</td></tr></tbody></table></div></section>
 
@@ -114,12 +139,31 @@
     <div class="wb-footer-row">
       <div class="wb-footer-links">
         <a href="/">Browser extension</a>
+      <details class="wb-footer-usecases">
+        <summary>Use cases<span class="wb-footer-usecases-caret" aria-hidden="true">▴</span></summary>
+        <div class="wb-footer-usecases-list">
+          <a href="/support-email-actions/" lang="en" dir="ltr">Put a support email into action</a>
+          <a href="/ai-coupon-finder/" lang="en" dir="ltr">Find coupon codes in one click</a>
+          <a href="/ai-grocery-shopping/" lang="en" dir="ltr">Turn a meal idea into a grocery cart</a>
+          <a href="/use-cases/summarize-python-packages/" lang="en" dir="ltr">Summarize a Python package on PyPI</a>
+          <a href="/use-cases/make-flashcards-from-wikipedia/" lang="en" dir="ltr">Make flashcards from a Wikipedia article</a>
+          <a href="/use-cases/summarize-court-opinions/" lang="en" dir="ltr">Summarize a court opinion on Justia</a>
+          <a href="/use-cases/read-sec-filings/" lang="en" dir="ltr">Check net sales in a 10-K filing on SEC EDGAR</a>
+          <a href="/use-cases/summarize-pubchem-compounds/" lang="en" dir="ltr">Summarize a PubChem compound</a>
+          <a href="/use-cases/read-patent-claims/" lang="en" dir="ltr">Read patent claims in plain English</a>
+          <a href="/use-cases/extract-job-requirements/" lang="en" dir="ltr">Extract salary and job requirements</a>
+          <a href="/use-cases/summarize-property-listings/" lang="en" dir="ltr">Summarize a property listing</a>
+          <a href="/use-cases/trace-news-sources/" lang="en" dir="ltr">Trace a news story to its source</a>
+          <a href="/use-cases/check-hotel-cancellation-rules/" lang="en" dir="ltr">Check hotel cancellation rules</a>
+        </div>
+      </details>
         <a href="/websites/">For websites</a>
-        <a href="/companion/">Desktop Companion</a>
+        <a href="/desktop/">Desktop</a>
         <a href="/research/">Research</a>
         <a href="/docs/">Docs</a>
         <a href="/docs/faq/">FAQ</a>
         <a href="/blog/">Blog</a>
+        <a href="/ambassadors/">Ambassadors</a>
         <a href="/privacy">Privacy Policy</a>
         <a href="https://github.com/webbrain-one/webbrain/issues" target="_blank" rel="noopener">Report Bug</a>
         <a href="https://github.com/webbrain-one/webbrain/blob/main/LICENSE" target="_blank" rel="noopener">GPL-3.0 License</a>
@@ -135,6 +179,6 @@
     </div>
   </div>
 </footer>
-<!-- Site footer: end --><script src="/docs/assets/docs.js?v=20260809"></script>
+<!-- Site footer: end --><script src="/docs/assets/docs.js?v=20261107"></script>
 </body>
 </html>

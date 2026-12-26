@@ -1,7 +1,13 @@
+import { createOverlayRuns } from './overlay-runs.js';
+import { installVoiceCommands } from './voice-commands.js';
+import { registerSelectionSaving } from './ui/saved-selections.js';
 import { getChatHistoryRecord } from './ui/chat-history-store.js';
-import { resolveDecisionConfig, listDecisionModels, DECISION_SETTINGS_KEYS } from './agent/decision-config.js';
+import { buildRecommendedActions, recommendedActionLimit } from './ui/recommended-actions.js';
+import { resolveDecisionConfig, listDecisionModels, DECISION_SETTINGS_KEYS, BROWSER_DECISION_PREFERENCE_KEYS, browserDecisionRunOptions } from './agent/decision-config.js';
 import { resolveCurrentDecisionConfig } from './agent/decision-availability.js';
 import { d1Request } from './providers/d1.js';
+import { applyVisualPreferences } from './agent/visual-training-delivery.js';
+import { purgeCloudRuntimeOutbox } from './trace/cloud-runtime-outbox.js';
 import { evaluateD1LocalFixture } from './providers/d1-diagnostic.js';
 import { D1_CONSENT_KEY, D1_CONSENT_VERSION, D1_KEEP_LOADED_KEY } from './providers/d1-config.js';
 
@@ -25,6 +31,7 @@ function releaseD1OnDecisionChange(changes, area) {
   }
 }
 browser.storage.onChanged.addListener(releaseD1OnDecisionChange);
+installVoiceCommands(browser);
 import { probeDecisionVision } from './agent/decision-vision-probe.js';
 import { installSafeSocialBackground } from './safesocial/background.js';
 import { createFeedbackHandoff } from './feedback-handoff.js';
@@ -33,6 +40,7 @@ import { createSafeSocialHost } from './safesocial/host.js';
 import { firefoxBidi } from './bidi/client.js';
 import { ProviderManager } from './providers/manager.js';
 import { Agent } from './agent/agent.js';
+import { activeSafariRecipient, isSafariWebExtension, safariResearchEnabled, setSafariResearchEnabled } from './safari-ai-consent.js';
 import { normalizeLeanModeSetting } from './agent/lean-mode.js';
 import { normalizeVisionModeSetting } from './agent/vision-mode.js';
 import { normalizeVisionQuality } from './agent/vision-budget.js';
@@ -302,6 +310,7 @@ const MAX_AGENT_STEPS_UNLIMITED_SENTINEL = 200;
 const CONTEXT_MENU_ASK_SELECTION_ID = 'webbrain-ask-selection';
 const CONTEXT_MENU_OPEN_CHAT_ID = 'webbrain-selection-open-chat';
 const CONTEXT_MENU_OPEN_PDF_VIEWER_ID = 'webbrain-open-pdf-viewer';
+const CONTEXT_MENU_ACTION_OPEN_SIDEPANEL_ID = 'webbrain-action-open-sidepanel';
 const CONTEXT_MENU_ACTION_PREFIX = 'webbrain-selection-action-';
 const CONTEXT_MENU_TRANSLATE_ID = 'webbrain-selection-translate';
 const CONTEXT_MENU_TRANSLATE_PREFIX = 'webbrain-selection-translate-';
@@ -484,6 +493,13 @@ async function createContextMenus() {
       contexts: ['page'],
       visible: false,
     });
+    if (!isSafariWebExtension()) {
+      createItem({
+        id: CONTEXT_MENU_ACTION_OPEN_SIDEPANEL_ID,
+        title: localization.locale === 'tr' ? 'Kenar Çubuğunu Aç' : 'Open Sidebar',
+        contexts: ['browser_action'],
+      });
+    }
   };
 
   try {
@@ -613,9 +629,13 @@ async function loadResearchEscalation() {
 }
 const researchEscalationReady = loadResearchEscalation().catch(() => {});
 
+let actionGuardsSettingsRevision = 0;
 async function loadStrictSecretMode() {
-  const stored = await browser.storage.local.get(['strictSecretMode', 'strictGuards', 'leanMode']).catch(() => ({}));
+  const revision = ++actionGuardsSettingsRevision;
+  const stored = await browser.storage.local.get(['strictSecretMode', 'enforceActionGuards', 'strictGuards', 'leanMode']).catch(() => null);
   agent.strictSecretMode = stored?.strictSecretMode === true;
+  // A settings change can arrive while the worker is loading storage.
+  if (stored && revision === actionGuardsSettingsRevision) agent.enforceActionGuards = stored.enforceActionGuards !== false;
   agent.strictGuards = stored?.strictGuards === true;
   agent.leanMode = normalizeLeanModeSetting(stored?.leanMode);
 }
@@ -660,7 +680,13 @@ loadProfile();
 // over DOM-detected PII (form fields + email/phone text) BEFORE leaving the
 // extension for a Vision endpoint. OFF by default.
 async function loadScreenshotRedaction() {
-  const stored = await browser.storage.local.get('screenshotRedaction');
+  const stored = await browser.storage.local.get(['screenshotRedaction', 'webbrainCloudManaged', 'helpImproveWebBrain']);
+  agent.visualCaptureUnsupported = isSafariWebExtension();
+  applyVisualPreferences(agent, {
+    webbrainCloudManaged: stored.webbrainCloudManaged,
+    helpImproveWebBrain: stored.helpImproveWebBrain,
+  });
+  if (isSafariWebExtension() ? !safariResearchEnabled() : stored.helpImproveWebBrain !== true) void purgeCloudRuntimeOutbox().catch(() => {});
   if (stored.screenshotRedaction != null) agent.screenshotRedaction = !!stored.screenshotRedaction;
 }
 const screenshotRedactionReady = loadScreenshotRedaction().catch(() => {});
@@ -1207,7 +1233,8 @@ function normalizePlanReviewMode(stored = {}) {
 
 function normalizePlanReviewConfidenceThreshold(stored = {}) {
   let threshold = Number(stored.planReviewConfidenceThreshold);
-  if (!Number.isFinite(threshold)) threshold = 0.9;
+  // Unset reads as the product default the Settings slider shows (75%).
+  if (!Number.isFinite(threshold)) threshold = 0.75;
   if (threshold > 1 && threshold <= 100) threshold /= 100;
   // Match the settings slider's [50%, 99%] range so an out-of-band stored
   // value can't disable the review gate while the UI shows an in-range value.
@@ -1238,7 +1265,7 @@ const planBeforeActReady = loadPlanBeforeAct();
 const planReviewReady = loadPlanReviewSettings();
 
 function showFirstInstallGuide(details) {
-  if (details?.reason !== 'install') return;
+  if (details?.reason !== 'install' || isSafariWebExtension()) return;
   browser.tabs.create({
     url: browser.runtime.getURL('src/ui/install.html'),
     active: true,
@@ -1328,6 +1355,10 @@ browser.storage.onChanged.addListener((changes, areaName) => {
     browserBatchSettingsRevision++;
     agent.setBrowserBatchEnabled(changes.browserBatchEnabled.newValue !== false);
   }
+  if (areaName === 'local' && changes.enforceActionGuards) {
+    actionGuardsSettingsRevision++;
+    agent.enforceActionGuards = changes.enforceActionGuards.newValue !== false;
+  }
   if (changes.strictGuards) {
     agent.strictGuards = changes.strictGuards.newValue === true;
   }
@@ -1352,6 +1383,15 @@ browser.storage.onChanged.addListener((changes, areaName) => {
   if (changes.profileEnabled) {
     agent.profileEnabled = !!changes.profileEnabled.newValue;
     refreshPrompts = true;
+  }
+  if (areaName === 'local' && (changes.webbrainCloudManaged || changes.helpImproveWebBrain)) {
+    if (!isSafariWebExtension() && changes.helpImproveWebBrain && changes.helpImproveWebBrain.newValue !== true) {
+      void purgeCloudRuntimeOutbox().catch(() => {});
+    }
+    applyVisualPreferences(agent, {
+      ...(changes.webbrainCloudManaged ? { webbrainCloudManaged: changes.webbrainCloudManaged.newValue } : {}),
+      ...(changes.helpImproveWebBrain ? { helpImproveWebBrain: changes.helpImproveWebBrain.newValue } : {}),
+    });
   }
   if (changes.screenshotRedaction) {
     agent.screenshotRedaction = !!changes.screenshotRedaction.newValue;
@@ -1544,6 +1584,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   }).catch(() => {});
 });
 
+// @firefox-only:start
 // Hand-off records from the new tab are removed by the panel that claims them.
 // Handed-off tasks (and handed-back ones) from a previous browser session belong to tabs that
 // no longer exist. Cleared once, at browser start, before any new tab can have submitted one;
@@ -1599,6 +1640,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     ensureWebBrainGroup(tab).catch(() => {});
   }).catch(() => {});
 });
+// @firefox-only:end
 
 // Tracks the pending 250 ms retry timer per tab so it can be cancelled if the
 // tab navigates before the timer fires.
@@ -1624,6 +1666,8 @@ function notifySidePanelOfContextMenuPrompt(payload) {
 function openSidebarForContextMenu(tab) {
   if (browser.sidebarAction?.open) {
     browser.sidebarAction.open().catch(() => {});
+  } else if (browser.browserAction?.openPopup) {
+    browser.browserAction.openPopup().catch(() => {});
   } else {
     browser.sidebarAction?.toggle?.().catch(() => {});
   }
@@ -1631,8 +1675,26 @@ function openSidebarForContextMenu(tab) {
 }
 
 async function handleContextMenuAsk(info, tab) {
-  if (!tab?.id) return;
   const menuItemId = String(info?.menuItemId || '');
+  if (menuItemId === CONTEXT_MENU_ACTION_OPEN_SIDEPANEL_ID) {
+    if (openSidebarFromOverlayGesture(tab)) return;
+    if (tab?.id) {
+      let st = overlayStateByTab.get(tab.id);
+      if (!st) {
+        st = { turns: [] };
+        overlayStateByTab.set(tab.id, st);
+      }
+      st.handedOffToSidePanel = true;
+      st.openOverlay = false;
+      st.focusComposerOnSidePanel = true;
+      activeOverlayTabs.delete(tab.id);
+      browser.tabs.sendMessage(tab.id, { type: 'WB_OVERLAY_DISMISS' }).catch(() => {});
+      browser.runtime.sendMessage({ target: 'sidepanel', action: 'focus_composer', tabId: tab.id }).catch(() => {});
+    }
+    openSidebarForContextMenu(tab);
+    return;
+  }
+  if (!tab?.id) return;
   if (menuItemId === CONTEXT_MENU_OPEN_PDF_VIEWER_ID) {
     const pdfUrl = safeOnlinePdfUrl(tab.url);
     if (!pdfUrl || (!pdfResponseTabs.has(tab.id) && !isPdfUrl(pdfUrl))) return;
@@ -1727,7 +1789,9 @@ function inlineCostNotice(source) {
 }
 
 async function answerInlineSelection(msg) {
-  const messages = buildInlineSelectionMessages(msg.selectionText, msg.action, msg.language);
+  const messages = msg.variant === undefined || msg.variant === ''
+    ? buildInlineSelectionMessages(msg.selectionText, msg.action, msg.language)
+    : buildInlineSelectionMessages(msg.selectionText, msg.action, msg.language, msg.variant, msg.locale);
   if (!messages) return { ok: false, error: 'Invalid selection request.' };
   const controller = new AbortController();
   const jobId = typeof msg.jobId === 'string' && INLINE_JOB_ID_PATTERN.test(msg.jobId) ? msg.jobId : '';
@@ -2015,11 +2079,15 @@ const observeCloudflareManagedChallengeResponse = details => {
 const observeCloudflareChallengePlatformRequest = details => {
   agent.observeCloudflareChallengePlatformRequest(details).catch(() => {});
 };
-browser.webRequest?.onHeadersReceived?.addListener?.(
-  observeCloudflareManagedChallengeResponse,
-  { urls: ['<all_urls>'], types: ['main_frame'] },
-  ['responseHeaders'],
-);
+// Safari supports passive webRequest listeners but not extraInfoSpec. Header
+// observations are optional and the rest of the background must still start.
+try {
+  browser.webRequest?.onHeadersReceived?.addListener?.(
+    observeCloudflareManagedChallengeResponse,
+    { urls: ['<all_urls>'], types: ['main_frame'] },
+    ['responseHeaders'],
+  );
+} catch { /* Header observation unavailable on this browser. */ }
 browser.webRequest?.onBeforeRequest?.addListener?.(
   observeCloudflareChallengePlatformRequest,
   { urls: ['*://*/cdn-cgi/challenge-platform/*'] },
@@ -2193,12 +2261,400 @@ browser.tabs.onRemoved.addListener((tabId) => {
   }
 });
 
-// Action click: toggle sidebar (existing UX) AND ensure source tab is
-// in the WebBrain group so the colored label appears immediately.
+const IN_PAGE_OVERLAY_SETTING_KEY = 'inPageOverlayEnabled';
+let inPageOverlayEnabled = true;
+let firefoxVoiceInputEnabled = true;
+let firefoxDictationEngine = 'auto';
+const activeOverlayTabs = new Set();
+const overlayStateByTab = new Map();
+const overlayRuns = createOverlayRuns({
+  tabs: browser.tabs, states: overlayStateByTab, active: activeOverlayTabs, agent,
+  assertIdle: assertNoActiveTabRun,
+  panelVisible: windowId => !inPageOverlayEnabled || visibleSidebarWindows.has(windowId),
+  launch(action, msg, sender) {
+    launchDetachedRun(action, msg, sender);
+    return detachedRunStarts.get(msg.tabId).promise;
+  },
+});
+
+// After a handoff the sidebar owns the run. When the sidebar is closed while the run
+// is still going, give the page its Thinking Capsule back instead of leaving only the
+// page-level Stop pill.
+async function restoreOverlayAfterPanelClosed(windowId) {
+  if (!inPageOverlayEnabled) return;
+  for (const [tabId, st] of [...overlayStateByTab.entries()]) {
+    if (!st?.handedOffToSidePanel) continue;
+    const tab = await browser.tabs.get(tabId).catch(() => null);
+    if (!tab || tab.windowId !== windowId) continue;
+    if (overlayStateByTab.get(tabId) !== st || !st.handedOffToSidePanel) continue;
+    st.handedOffToSidePanel = false;
+    st.focusComposerOnSidePanel = false;
+    st.startDictationOnSidePanel = false;
+    st.pendingSidepanelHandoff = null;
+    if (st.runSettled === false && st.requestId && !st.aborted && agent.isRunning(tabId)) {
+      activeOverlayTabs.add(tabId);
+      browser.tabs.sendMessage(tabId, {
+        type: 'WB_OVERLAY_RESUME',
+        requestId: st.requestId,
+        question: st.question || '',
+        mode: st.mode || 'auto',
+        uiMode: st.uiMode || st.mode || 'auto',
+        statusLabel: st.statusLabel || '',
+      }).catch(() => {});
+    }
+  }
+}
+
+// The sidebar page keeps a port open while it is showing; its closing hands the run back.
+const SIDEBAR_PRESENCE_PORT = 'wb-sidebar-overlay-presence';
+const visibleSidebarWindows = new Set();
+// Firefox doesn't propagate a content-script click's user gesture to runtime.onMessage.
+// Only arm the toolbar while the requesting document is showing the handoff hint.
+// Closing the hint or navigating disconnects the port, with no stored draft or mic intent.
+const sidebarGesturePorts = new Map();
+function openSidebarFromOverlayGesture(tab) {
+  const port = sidebarGesturePorts.get(tab?.id);
+  if (!port) return false;
+  browser.sidebarAction.open().then(() => {
+    if (sidebarGesturePorts.get(tab.id) === port) port.postMessage({ ready: true });
+  }).catch(() => {});
+  return true;
+}
+browser.runtime.onConnect.addListener((port) => {
+  if (port.sender?.id !== browser.runtime.id) return;
+  if (port.name === 'wb-overlay-sidebar-gesture') {
+    const tabId = port.sender.tab?.id;
+    if (!tabId || port.sender.frameId !== 0) return;
+    sidebarGesturePorts.set(tabId, port);
+    port.onDisconnect.addListener(() => {
+      if (sidebarGesturePorts.get(tabId) === port) sidebarGesturePorts.delete(tabId);
+    });
+    return;
+  }
+  if (port.name !== SIDEBAR_PRESENCE_PORT) return;
+  let windowId = null;
+  port.onMessage.addListener((message) => {
+    if (Number.isInteger(message?.windowId)) {
+      windowId = message.windowId;
+      visibleSidebarWindows.add(windowId);
+    }
+  });
+  port.onDisconnect.addListener(() => {
+    void browser.runtime.lastError;
+    if (windowId == null) return;
+    visibleSidebarWindows.delete(windowId);
+    void restoreOverlayAfterPanelClosed(windowId);
+  });
+});
+
+browser.storage.local.get([IN_PAGE_OVERLAY_SETTING_KEY, 'voiceInputEnabled', 'dictationEngine']).then((stored) => {
+  inPageOverlayEnabled = stored?.[IN_PAGE_OVERLAY_SETTING_KEY] !== false;
+  firefoxVoiceInputEnabled = stored?.voiceInputEnabled !== false;
+  firefoxDictationEngine = String(stored?.dictationEngine || 'auto');
+}).catch(() => {});
+
+browser.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== 'local') return;
+  if (Object.prototype.hasOwnProperty.call(changes, 'voiceInputEnabled')) {
+    firefoxVoiceInputEnabled = changes.voiceInputEnabled?.newValue !== false;
+  }
+  if (Object.prototype.hasOwnProperty.call(changes, 'dictationEngine')) {
+    firefoxDictationEngine = String(changes.dictationEngine?.newValue || 'auto');
+  }
+  if (!Object.prototype.hasOwnProperty.call(changes, IN_PAGE_OVERLAY_SETTING_KEY)) return;
+  inPageOverlayEnabled = changes[IN_PAGE_OVERLAY_SETTING_KEY]?.newValue !== false;
+  if (!inPageOverlayEnabled) {
+    browser.tabs.query({}).then((tabs) => {
+      for (const tab of tabs) {
+        if (!tab?.id) continue;
+        const st = overlayStateByTab.get(tab.id);
+        if (st) {
+          st.handedOffToSidePanel = true;
+          st.openOverlay = false;
+        }
+        activeOverlayTabs.delete(tab.id);
+        browser.tabs.sendMessage(tab.id, { type: 'WB_OVERLAY_DISMISS' }).catch(() => {});
+      }
+    }).catch(() => {});
+  }
+});
+
+function canUseInPageOverlayUrl(url) {
+  if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return false;
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'chromewebstore.google.com'
+      || host === 'addons.mozilla.org'
+      || host === 'microsoftedge.microsoft.com'
+      || (host === 'chrome.google.com' && parsed.pathname.startsWith('/webstore'))
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function toggleInPageOverlay(tab) {
+  if (!tab?.id) return;
+  try {
+    const res = await browser.tabs.sendMessage(tab.id, { type: 'WB_OVERLAY_TOGGLE' });
+    if (res?.ok) return;
+  } catch {
+    // Content script not yet injected on an already-open tab.
+  }
+  try {
+    if (browser.tabs?.executeScript) {
+      await browser.tabs.executeScript(tab.id, { file: '/src/content/overlay-ui.js' });
+    } else if (browser.scripting?.executeScript) {
+      await browser.scripting.executeScript({ target: { tabId: tab.id }, files: ['/src/content/overlay-ui.js'] });
+    }
+    await browser.tabs.sendMessage(tab.id, { type: 'WB_OVERLAY_TOGGLE' });
+  } catch (err) {
+    console.warn('[WebBrain] Could not toggle in-page overlay on tab:', err?.message || err);
+  }
+}
+
+async function triggerInPageOverlayVoice(tab) {
+  if (!tab?.id) return;
+  try {
+    const res = await browser.tabs.sendMessage(tab.id, { type: 'WB_OVERLAY_VOICE_TRIGGER' });
+    if (res?.ok) return;
+  } catch {
+    // Content script not yet injected on an already-open tab.
+  }
+  try {
+    if (browser.tabs?.executeScript) {
+      await browser.tabs.executeScript(tab.id, { file: '/src/content/overlay-ui.js' });
+    } else if (browser.scripting?.executeScript) {
+      await browser.scripting.executeScript({ target: { tabId: tab.id }, files: ['/src/content/overlay-ui.js'] });
+    }
+    await browser.tabs.sendMessage(tab.id, { type: 'WB_OVERLAY_VOICE_TRIGGER' });
+  } catch (err) {
+    console.warn('[WebBrain] Could not start overlay voice input on tab:', err?.message || err);
+  }
+}
+
+browser.runtime.onMessage.addListener((msg, sender) => {
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'WB_OVERLAY_DICTATION') {
+    const tabId = sender?.tab?.id;
+    if (!tabId || sender?.frameId !== 0) {
+      return Promise.resolve({ ok: false, error: 'Dictation unavailable here.' });
+    }
+    const op = String(msg.op || 'toggle');
+    if (op === 'cancel' || op === 'stop') {
+      return Promise.resolve({ ok: true, state: 'idle' });
+    }
+    return browser.storage.local.get(['voiceInputEnabled', 'dictationEngine']).then((stored) => {
+      if (stored?.voiceInputEnabled === false) {
+        return { ok: false, error: 'Voice input is disabled in Settings.' };
+      }
+      if (stored?.dictationEngine === 'browser') {
+        return { ok: true, mode: 'browser_speech' };
+      }
+      // Never queue microphone activation for a later, unrelated sidebar open.
+      if (!visibleSidebarWindows.has(sender.tab.windowId)) {
+        return { ok: false, manualRequired: true };
+      }
+      let st = overlayStateByTab.get(tabId);
+      if (!st) {
+        st = { turns: [] };
+        overlayStateByTab.set(tabId, st);
+      }
+      st.handedOffToSidePanel = true;
+      st.openOverlay = false;
+      st.focusComposerOnSidePanel = true;
+      activeOverlayTabs.delete(tabId);
+      browser.runtime.sendMessage({ target: 'sidepanel', action: 'start_dictation', tabId }).catch(() => {});
+      return { ok: true, handedOff: true };
+    }).catch((err) => ({ ok: false, error: err?.message || 'Could not start dictation.' }));
+  }
+  if (msg.type === 'WB_OVERLAY_OPEN_SIDEPANEL') {
+    const tabId = sender?.tab?.id;
+    if (!tabId || sender.frameId !== 0) return Promise.resolve({ ok: false });
+    const openPromise = browser.sidebarAction?.isOpen?.({ windowId: sender.tab.windowId });
+    if (!openPromise) return Promise.resolve({ ok: false, error: 'Open WebBrain from the toolbar.' });
+    return openPromise.then((open) => {
+      if (!open) return { ok: false, manualRequired: true };
+      let st = overlayStateByTab.get(tabId);
+      if (!st) {
+        st = { turns: [] };
+        overlayStateByTab.set(tabId, st);
+      }
+      const commandText = typeof msg.commandText === 'string'
+        ? msg.commandText.trim().slice(0, 12000)
+        : '';
+      const draftText = !commandText && typeof msg.draftText === 'string'
+        ? msg.draftText.slice(0, 12000)
+        : '';
+      const handoff = (commandText || draftText)
+        ? {
+          id: `ovh-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          commandText,
+          draftText,
+          autoSubmit: commandText ? msg.autoSubmit === true : false,
+        }
+        : null;
+      st.handedOffToSidePanel = true;
+      st.openOverlay = false;
+      st.focusComposerOnSidePanel = true;
+      if (handoff) st.pendingSidepanelHandoff = handoff;
+      activeOverlayTabs.delete(tabId);
+      const overlayTurns = Array.isArray(st.turns)
+        ? st.turns.map(t => ({
+          requestId: t.requestId,
+          question: t.question,
+          answer: t.answer,
+          createdAt: t.createdAt,
+        }))
+        : [];
+      browser.runtime.sendMessage({
+        target: 'sidepanel',
+        action: handoff ? 'overlay_handoff' : 'focus_composer',
+        tabId,
+        ...(handoff ? { handoff } : {}),
+        overlayTurns,
+      }).catch(() => {});
+      return { ok: true };
+    }).catch(() => ({ ok: false, manualRequired: true }));
+  }
+  if (msg.type === 'WB_OVERLAY_CREATE_SHARE' || msg.type === 'WB_OVERLAY_DELETE_SHARE') {
+    const result = { ok: false, error: 'Cloud sharing is disabled in this self-hosted build.' };
+    return Promise.resolve(result);
+  }
+  if (msg.type === 'WB_OVERLAY_GET_STATE') {
+    const tabId = sender?.tab?.id;
+    const state = tabId && sender.frameId === 0 ? overlayStateByTab.get(tabId) : null;
+    const shouldOpenOverlay = state?.openOverlay === true && !state?.handedOffToSidePanel;
+    if (state && shouldOpenOverlay) state.openOverlay = false;
+    return Promise.resolve({
+      ok: true,
+      running: !!(tabId && activeOverlayTabs.has(tabId)),
+      requestId: state?.requestId || null,
+      question: state?.question || '',
+      mode: state?.mode || 'auto',
+      uiMode: state?.uiMode || state?.mode || 'auto',
+      statusLabel: state?.statusLabel || '',
+      lastAnswer: state?.lastAnswer || '',
+      recovery: state?.runSettled && !state.handedOffToSidePanel ? overlayRuns.currentRecovery(tabId, state) : null,
+      turns: Array.isArray(state?.turns)
+        ? state.turns.map((t) => ({
+          requestId: t.requestId || '',
+          question: t.question || '',
+          answer: t.answer || '',
+          error: t.error || '',
+        }))
+        : [],
+      openOverlay: shouldOpenOverlay,
+    });
+  }
+  if (msg.type === 'WB_OVERLAY_ABORT') {
+    const tabId = sender?.tab?.id;
+    const st = overlayStateByTab.get(tabId);
+    if (tabId && sender.frameId === 0 && activeOverlayTabs.has(tabId) && st?.requestId === msg.requestId) {
+      st.aborted = true;
+      st.openOverlay = false;
+      st.turns.pop();
+      activeOverlayTabs.delete(tabId);
+      handleMessage({ target: 'background', action: 'abort', tabId }, sender).catch(() => {});
+    }
+    return Promise.resolve({ ok: true });
+  }
+  if (msg.type === 'WB_OVERLAY_CLEAR') {
+    const tabId = sender?.tab?.id;
+    if (!tabId) return Promise.resolve({ ok: false });
+    return handleMessage({ target: 'background', action: 'clear_conversation', tabId }, sender)
+      .then(() => ({ ok: true }))
+      .catch(e => ({ ok: false, error: e?.message || String(e) }));
+  }
+  if (msg.type === 'WB_OVERLAY_GET_SUGGESTIONS') {
+    const tabId = sender?.tab?.id;
+    if (!tabId) return Promise.resolve({ ok: true, actions: [] });
+    return (async () => {
+      let pageInfo = null;
+      try {
+        pageInfo = await handleMessage({ target: 'background', action: 'get_page_info', tabId }, sender);
+      } catch {
+        pageInfo = null;
+      }
+      const info = (pageInfo && typeof pageInfo === 'object' && pageInfo.url)
+        ? pageInfo
+        : { url: sender.tab?.url || '', title: sender.tab?.title || '' };
+      const maxActions = recommendedActionLimit(info.url || '');
+      const raw = buildRecommendedActions(info, { max: maxActions });
+      const videoOptionsAvailable = raw.some((a) => Array.isArray(a?.videoOptions) && a.videoOptions.length > 0)
+        && await handleMessage({ target: 'background', action: 'video_download_options_available', tabId }, sender)
+          .catch(() => false);
+      const mapOption = (opt) => ({
+        id: String(opt?.id || ''),
+        label: String(opt?.label || ''),
+        optionLabel: String(opt?.optionLabel || opt?.label || ''),
+        prompt: String(opt?.prompt || ''),
+        mode: opt?.mode === 'act' ? 'act' : 'ask',
+        runOptions: opt?.runOptions || null,
+      });
+      const actions = raw
+        .filter((a) => a && a.label && (
+          (typeof a.prompt === 'string' && a.prompt.trim())
+          || (Array.isArray(a.shareOptions) && a.shareOptions.length > 0)
+        ))
+        .map((a) => ({
+          id: String(a.id || ''),
+          label: String(a.label),
+          prompt: typeof a.prompt === 'string' ? a.prompt : '',
+          mode: a.mode === 'act' ? 'act' : 'ask',
+          group: typeof a.group === 'string' ? a.group : '',
+          runOptions: a.runOptions || null,
+          ...(Array.isArray(a.shareOptions) && a.shareOptions.length
+            ? { shareOptions: a.shareOptions.map(mapOption) }
+            : {}),
+          ...(videoOptionsAvailable === true && Array.isArray(a.videoOptions) && a.videoOptions.length
+            ? { videoOptions: a.videoOptions.map(mapOption) }
+            : {}),
+        }));
+      return { ok: true, actions };
+    })().catch(() => ({ ok: true, actions: [] }));
+  }
+  if (msg.type === 'WB_OVERLAY_RUN' || msg.type === 'WB_OVERLAY_RECOVER') {
+    return overlayRuns.run(msg, sender);
+  }
+});
+
+browser.tabs.onRemoved.addListener((tabId) => {
+  activeOverlayTabs.delete(tabId);
+  overlayStateByTab.delete(tabId);
+});
+
+// Action click: toggle in-page overlay on normal webpages; hand off running
+// overlay runs or fall back to Firefox sidebar on restricted/internal pages.
 browser.browserAction.onClicked.addListener((tab) => {
-  browser.sidebarAction.toggle();
-  // Async — sidebar toggle doesn't need to wait on grouping.
-  if (tab?.id) ensureWebBrainGroup(tab).catch(() => {});
+  if (!tab?.id) return;
+  if (openSidebarFromOverlayGesture(tab)) return;
+  if (activeOverlayTabs.has(tab.id)) {
+    let st = overlayStateByTab.get(tab.id);
+    if (!st) {
+      st = { turns: [] };
+      overlayStateByTab.set(tab.id, st);
+    }
+    st.handedOffToSidePanel = true;
+    st.openOverlay = false;
+    st.focusComposerOnSidePanel = true;
+    activeOverlayTabs.delete(tab.id);
+    browser.sidebarAction?.open?.();
+    browser.runtime.sendMessage({ target: 'sidepanel', action: 'focus_composer', tabId: tab.id }).catch(() => {});
+    browser.tabs.sendMessage(tab.id, { type: 'WB_OVERLAY_DISMISS' }).catch(() => {});
+    return;
+  }
+  if (!inPageOverlayEnabled || !canUseInPageOverlayUrl(tab.url) || pdfResponseTabs.has(tab.id)) {
+    browser.sidebarAction?.toggle?.();
+    ensureWebBrainGroup(tab).catch(() => {});
+    return;
+  }
+  void toggleInPageOverlay(tab);
 });
 
 // ────────────────────────────────────────────────────────────────────────
@@ -2219,6 +2675,11 @@ browser.browserAction.onClicked.addListener((tab) => {
  * content script and on tabs that haven't loaded yet.
  */
 const activeIndicatorTabs = new Set();
+// Retain the last choice until the tab closes so consecutive runs differ.
+const indicatorRandomStyles = new Map();
+const INDICATOR_EFFECT_STYLES = ['circuit', 'aurora', 'scan', 'gears', 'classic'];
+// The agent leads a click with its cursor only on a tab that shows the run.
+agent.isAgentIndicatorShown = tabId => activeIndicatorTabs.has(tabId);
 const indicatorHeartbeatTimers = new Map();
 const INDICATOR_HEARTBEAT_INTERVAL_MS = 20_000;
 
@@ -2254,6 +2715,10 @@ function startIndicatorHeartbeat(tabId) {
 function sendIndicatorMessage(tabId, type) {
   if (tabId == null || !type) return;
   if (type === 'WB_SHOW_AGENT_INDICATORS') {
+    if (!activeIndicatorTabs.has(tabId)) {
+      const choices = INDICATOR_EFFECT_STYLES.filter(style => style !== indicatorRandomStyles.get(tabId));
+      indicatorRandomStyles.set(tabId, choices[Math.floor(Math.random() * choices.length)]);
+    }
     activeIndicatorTabs.add(tabId);
     startIndicatorHeartbeat(tabId);
   } else if (type === 'WB_HIDE_AGENT_INDICATORS') {
@@ -2261,7 +2726,9 @@ function sendIndicatorMessage(tabId, type) {
     stopIndicatorHeartbeat(tabId);
   }
   try {
-    browser.tabs.sendMessage(tabId, { type }).catch(() => { /* expected */ });
+    const message = type === 'WB_SHOW_AGENT_INDICATORS'
+      ? { type, randomStyle: indicatorRandomStyles.get(tabId) } : { type };
+    browser.tabs.sendMessage(tabId, message).catch(() => { /* expected */ });
   } catch { /* ignore */ }
 }
 
@@ -2283,6 +2750,7 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
 
 browser.tabs.onRemoved.addListener((tabId) => {
   activeIndicatorTabs.delete(tabId);
+  indicatorRandomStyles.delete(tabId);
   stopIndicatorHeartbeat(tabId);
   clearRunUiSnapshot(tabId);
   clearDetachedRunFailure(tabId);
@@ -2306,13 +2774,13 @@ const flashedBadgeTabs = new Set();
 const COMPLETION_NOTIFICATION_VISIBLE_MS = 12000;
 const completionNotificationFocusHandlers = new Map();
 
-browser.notifications.onClicked.addListener((notificationId) => {
+browser.notifications?.onClicked?.addListener((notificationId) => {
   const focus = completionNotificationFocusHandlers.get(notificationId);
   if (!focus) return;
   completionNotificationFocusHandlers.delete(notificationId);
   void focus();
 });
-browser.notifications.onClosed.addListener((notificationId) => {
+browser.notifications?.onClosed?.addListener((notificationId) => {
   completionNotificationFocusHandlers.delete(notificationId);
 });
 
@@ -2496,7 +2964,7 @@ async function flashTabAttention(msg) {
       await clearAttentionBadge(tabId, badgeOwner);
       return { ok: true, mode: 'stale' };
     }
-    await browser.browserAction.setBadgeBackgroundColor({
+    await browser.browserAction.setBadgeBackgroundColor?.({
       tabId,
       color: pendingInput ? '#f59e0b' : success ? '#22c55e' : '#ef4444',
     });
@@ -2587,7 +3055,7 @@ async function beginContinuationRunUiSnapshot(tabId, requestId, metadata = {}) {
   const existing = await getRunUiSnapshot(tabId);
   const sameNonTerminalRun = existing
     && String(existing.requestId || '') === String(requestId || '')
-    && !['completed', 'stopped', 'failed', 'cancelled', 'clarification_required'].includes(existing.status);
+    && !['completed', 'partial', 'stopped', 'failed', 'cancelled', 'clarification_required'].includes(existing.status);
   if (sameNonTerminalRun) return runUiJournal.resume(tabId, requestId, metadata);
   return beginRunUiSnapshot(tabId, requestId, metadata);
 }
@@ -2617,11 +3085,21 @@ function isPublicationAuditFailureUpdate(update) {
 }
 
 function isActionPreparationFailureUpdate(update) {
-  return update?.type === 'failure_recovery' && update?.data?.stage === 'action_preparation'
+  if (update?.type !== 'failure_recovery') return false;
+  if (update.data?.stage === 'plan_alignment') {
+    return ['task_alignment_unverified', 'task_alignment_rejected'].includes(update.data.code);
+  }
+  return update.data?.stage === 'action_preparation'
     && ['action_context_unverified', 'page_unstable'].includes(update?.data?.code);
 }
 
+function incompleteAskStatus(updates) {
+  return updates.findLast(update => update?.type === 'run_status' && ['ask_done', 'ask_unread_content'].includes(update.data?.reason)
+    && ['partial', 'failed'].includes(update.data.status))?.data.status;
+}
+
 function runUpdatesSucceeded(updates = []) {
+  if (incompleteAskStatus(runUiUpdatesForCurrentTask(updates))) return false;
   return !updates.some(update => (
     update?.type === 'error' || update?.type === 'quota'
     || isClarificationRequiredRunUpdate(update)
@@ -2635,16 +3113,18 @@ function runUpdatesSucceeded(updates = []) {
 function terminalRunUiStatus(content, updates = [], error = null) {
   if (error) return 'failed';
   updates = runUiUpdatesForCurrentTask(updates);
-  const text = String(content || '');
-  if (/stopped by user|aborted by user/i.test(text)) return 'stopped';
-  if (/before executing requested tool calls/i.test(text)) return 'cancelled';
+  // Recognize the runtime's whole stop notice. A page or an answer can quote it.
+  const text = String(content || '').trim();
+  const notice = text.startsWith('[') && text.endsWith(']') ? text.slice(1, -1) : text;
+  if (/^(?:stopped|aborted) by user(?: before (?:the run started|executing requested tool calls))?\.?$/i.test(notice)) return 'stopped';
+  if (/^(?:stopped|cancell?ed) before executing requested tool calls\.?$/i.test(notice)) return 'cancelled';
   if (updates.some(update => update?.type === 'error'
     || isPlannerRequestFailureUpdate(update) || isPersistenceDegradedRunUpdate(update)
     || isPublicationAuditFailureUpdate(update)
     || isActionPreparationFailureUpdate(update)
     || update?.type === 'quota')) return 'failed';
   if (updates.some(isClarificationRequiredRunUpdate)) return 'clarification_required';
-  return 'completed';
+  return incompleteAskStatus(updates) || 'completed';
 }
 
 function finishRunUiSnapshot(tabId, requestId, status, finalContent = '', askSucceeded = false, allowSuccess = true) {
@@ -2661,6 +3141,7 @@ const BADGE_COST_ALLOWANCE_ERROR_RE = /Cloud cost allowance reached:\s*(this ses
 function askCompletionSucceededForBadge(result, updates = [], error = null) {
   if (error) return false;
   updates = runUiUpdatesForCurrentTask(updates);
+  if (incompleteAskStatus(updates)) return false;
   if (updates.some(update => (
     update?.type === 'error' || update?.type === 'quota'
     || isPersistenceDegradedRunUpdate(update)
@@ -2746,6 +3227,7 @@ function sendAgentUpdate(tabId, requestId, type, data) {
     runId: event?.runId || agent.currentRunId.get(tabId) || null,
     seq: event?.seq || null, type, data: event?.data ?? data,
   }).catch(() => {});
+  if (typeof overlayRuns !== 'undefined') overlayRuns.update(tabId, requestId, type, event?.data ?? data);
 }
 
 // Alert only for newly emitted plans. Journal replay never passes through
@@ -2790,7 +3272,7 @@ function notifyPlanReview(tabId, requestId, data, reason = 'plan_review') {
   const isCurrent = () => {
     if (!promptId || runUiJournal.get(tabId) !== snapshot || snapshot?.requestId !== requestId) return false;
     if (!clarification) return snapshot.status === 'awaiting_plan' && snapshot.pendingPlanId === promptId;
-    return !['completed', 'stopped', 'failed', 'cancelled', 'clarification_required'].includes(snapshot.status)
+    return !['completed', 'partial', 'stopped', 'failed', 'cancelled', 'clarification_required'].includes(snapshot.status)
       && !!pendingEntry && !pendingEntry.settled
       && agent._pendingClarifications?.get(tabId)?.get(promptId) === pendingEntry;
   };
@@ -2812,7 +3294,7 @@ function notifyPlanReview(tabId, requestId, data, reason = 'plan_review') {
 function sendScheduledAgentUpdate(tabId, type, data, owner) {
   if (tabId == null || !owner?.jobId || !owner?.executionId) return;
   const requestId = `scheduled:${owner.jobId}:${owner.executionId}`;
-  const terminal = new Set(['completed', 'stopped', 'failed', 'cancelled', 'clarification_required']);
+  const terminal = new Set(['completed', 'partial', 'stopped', 'failed', 'cancelled', 'clarification_required']);
   let snapshot = runUiJournal.get(tabId);
   if (type === 'scheduled_job' && data?.event === 'running') {
     if (snapshot?.requestId === requestId && terminal.has(snapshot.status)) return;
@@ -2973,6 +3455,28 @@ function acquireRunKeepalive() {
   };
 }
 
+function isGuardChoicePanel(sender) {
+  return !!sender?.id && sender.id === browser.runtime.id
+    && sender.url === browser.runtime.getURL('src/ui/sidepanel.html');
+}
+
+function validGuardChoiceId(value) {
+  return typeof value === 'string' && /^[a-zA-Z0-9_.:-]{1,256}$/.test(value);
+}
+
+function handleGuardSupervisionResponse(msg, sender) {
+  const { tabId, requestId, choiceId, decision } = msg;
+  const owner = detachedRunStarts.get(tabId);
+  if (!isGuardChoicePanel(sender) || !Number.isSafeInteger(tabId) || tabId <= 0
+      || !validGuardChoiceId(requestId) || !validGuardChoiceId(choiceId) || !['disable', 'keep'].includes(decision)
+      || !owner?.guardChoiceMessage || owner.cancelled || owner.requestId !== requestId) {
+    return { accepted: false };
+  }
+  // The agent consumes the pending choice synchronously. A stale response
+  // must never start a continuation or affect any subsequent request.
+  return agent.respondToGuardNotice(tabId, { requestId, choiceId, decision });
+}
+
 function launchDetachedRun(action, msg, sender) {
   const tabId = msg.tabId || sender.tab?.id;
   if (!tabId) throw new Error('No tab ID');
@@ -2988,6 +3492,17 @@ function launchDetachedRun(action, msg, sender) {
       requestId,
       __detachedRunRequestId: requestId,
     };
+    // Only this in-memory message can carry the panel's capability through
+    // internal dispatch. Reconnect also uses continue_start, without the
+    // manual marker. No previous decision follows a new request.
+    const manualStart = (action === 'chat' && msg.action === 'chat_start')
+      || (action === 'continue' && msg.action === 'continue_start' && msg.manualContinue === true && !msg.recoveryId);
+    if (manualStart && isGuardChoicePanel(sender)
+        && Number.isSafeInteger(tabId) && tabId > 0 && validGuardChoiceId(msg.requestId)
+        && !msg.standaloneChat && !msg.workflowId && !msg.contextMenuClaim && !msg.contextMenuClear
+        && !msg.sourceGrounding && !msg.selectionAction) {
+      entry.guardChoiceMessage = detachedMessage;
+    }
     assertDetachedRunStartNotCancelled(tabId, detachedMessage);
     return handleMessage(detachedMessage, sender);
   });
@@ -3008,7 +3523,7 @@ async function sendAgentRunComplete(tabId, snapshot = null) {
   const isCurrent = () => runUiJournal.get(tabId) === snapshot
     && snapshot.requestId === requestId && snapshot.status === status
     && snapshot.endedAt === endedAt && snapshot.seq === seq;
-  if (endedAt == null || !['completed', 'stopped', 'failed', 'cancelled', 'clarification_required'].includes(status)) return;
+  if (endedAt == null || !['completed', 'partial', 'stopped', 'failed', 'cancelled', 'clarification_required'].includes(status)) return;
   clearPlanReviewAttention(tabId, snapshot.requestId);
   await flushRunUiSnapshot(tabId, snapshot.requestId);
   if (!isCurrent()) return;
@@ -3056,6 +3571,7 @@ async function sendAgentRunComplete(tabId, snapshot = null) {
     type: 'run_complete',
     data: {
       status: snapshot.status || 'completed',
+      ...(snapshot.askOutcome ? { askOutcome: snapshot.askOutcome } : {}),
       finalContent: snapshot.finalContent || '',
       quota: snapshot.quota || null,
       endedAt: snapshot.endedAt || Date.now(),
@@ -3157,6 +3673,7 @@ async function d1UsedForDecisions(api) {
 }
 
 async function handleMessage(msg, sender) {
+  if (msg.action === 'guard_supervision_response') return handleGuardSupervisionResponse(msg, sender);
   if (msg.action === 'failure_recovery_response') return handleFailureRecoveryResponse(msg, sender);
   if (['chat_start', 'chat', 'chat_stream'].includes(msg.action)) assertChatRequestInput(msg);
   if (msg.action === 'get_page_monitor_state') return agent.pageMonitorState(sender, msg.documentToken, msg.frameName);
@@ -3276,11 +3793,15 @@ async function handleMessage(msg, sender) {
     }
 
     case 'update_user_memory': {
+      // Settings sends the user's edit: new text in it is theirs (a note
+      // they wrote counts as given for a sign-in, user-memory.js
+      // userAuthoredMemoryRecords).
       const result = await withUserMemoryStoreLock(() => userMemoryStore.update(String(msg.id || ''), {
         text: msg.text,
         kind: msg.kind,
         scope: msg.scope,
         confidence: msg.confidence,
+        source: 'manual',
       }));
       if (result.changed) await syncAgentUserMemoryFromStorage();
       return { ok: result.changed, ...result };
@@ -3570,11 +4091,14 @@ async function handleMessage(msg, sender) {
         }
 
         const askStreamingSettings = await browser.storage.local.get('openaiAskStreamingEnabled').catch(() => ({}));
+        const backboneSettings = await browser.storage.local.get(BROWSER_DECISION_PREFERENCE_KEYS).catch(() => null);
         const runOptions = {
+          ...browserDecisionRunOptions(backboneSettings),
           ...(isWorkflowRun ? { independentRun: true } : {}),
           ...(msg.recommendedAction ? { recommendedAction: msg.recommendedAction } : {}),
           ...(msg.foreground ? { foreground: true } : {}),
           ...(msg.standaloneChat === true ? { standaloneChat: true } : {}),
+          ...(msg.standaloneChat === true && msg.standaloneWebTools === true ? { standaloneWebTools: true } : {}),
           ...(normalizeSelectionSourceGrounding(msg.sourceGrounding)
             ? {
               sourceGrounding: normalizeSelectionSourceGrounding(msg.sourceGrounding),
@@ -3588,7 +4112,9 @@ async function handleMessage(msg, sender) {
           interactiveChat: true,
           askStreamingEnabled: askStreamingSettings.openaiAskStreamingEnabled !== false,
           detachedRequestId: runUi.requestId,
+          ...(detachedRunStarts.get(tabId)?.guardChoiceMessage === msg ? { allowGuardChoice: true } : {}),
           isDetachedStartCancelled: () => isDetachedRunStartCancelled(tabId, msg),
+          parallelReadCheckpoints: true,
           beforeConsequentialTool: () => flushRunUiSnapshot(tabId, runUi.requestId),
           afterConsequentialTool: async ({ name } = {}) => {
             runUiJournal.settleToolCall(tabId, runUi.requestId, name);
@@ -3729,10 +4255,13 @@ async function handleMessage(msg, sender) {
       try {
         if (msg.foreground) await activateForegroundCompatibilityTab(tabId);
 
+        const backboneSettings = await browser.storage.local.get(BROWSER_DECISION_PREFERENCE_KEYS).catch(() => null);
         const runOptions = {
+          ...browserDecisionRunOptions(backboneSettings),
           ...(msg.recommendedAction ? { recommendedAction: msg.recommendedAction } : {}),
           ...(msg.foreground ? { foreground: true } : {}),
           ...(msg.standaloneChat === true ? { standaloneChat: true } : {}),
+          ...(msg.standaloneChat === true && msg.standaloneWebTools === true ? { standaloneWebTools: true } : {}),
           ...(normalizeSelectionSourceGrounding(msg.sourceGrounding)
             ? {
               sourceGrounding: normalizeSelectionSourceGrounding(msg.sourceGrounding),
@@ -3806,10 +4335,18 @@ async function handleMessage(msg, sender) {
           updates.push({ type, data });
           sendAgentUpdate(tabId, runUi.requestId, type, data);
         };
+        const backboneSettings = await browser.storage.local.get(BROWSER_DECISION_PREFERENCE_KEYS).catch(() => null);
         const runOptions = {
+          ...browserDecisionRunOptions(backboneSettings),
           ...(msg.foreground ? { foreground: true } : {}),
+          // Continue keeps the standalone boundary (and the new tab full-page chat's web tools);
+          // without these a continued standalone run would become a page-aware side panel run.
+          ...(msg.standaloneChat === true ? { standaloneChat: true } : {}),
+          ...(msg.standaloneChat === true && msg.standaloneWebTools === true ? { standaloneWebTools: true } : {}),
           detachedRequestId: runUi.requestId,
+          ...(detachedRunStarts.get(tabId)?.guardChoiceMessage === msg ? { allowGuardChoice: true } : {}),
           isDetachedStartCancelled: () => isDetachedRunStartCancelled(tabId, msg),
+          parallelReadCheckpoints: true,
           beforeConsequentialTool: () => flushRunUiSnapshot(tabId, runUi.requestId),
           afterConsequentialTool: async ({ name } = {}) => {
             runUiJournal.settleToolCall(tabId, runUi.requestId, name);
@@ -3882,6 +4419,11 @@ async function handleMessage(msg, sender) {
         }
         clearedContextMenuPromptId = tabChatClearResult.clearedContextMenuPromptId || null;
         await agent.clearConversation(tabId);
+        if (typeof overlayStateByTab !== 'undefined') {
+          activeOverlayTabs.delete(tabId);
+          overlayStateByTab.delete(tabId);
+          browser.tabs.sendMessage(tabId, { type: 'WB_OVERLAY_CLEARED' }, { frameId: 0 }).catch(() => {});
+        }
         clearRunUiSnapshot(tabId);
         browser.runtime.sendMessage({
           target: 'sidepanel',
@@ -3917,6 +4459,11 @@ async function handleMessage(msg, sender) {
         await scheduler.cancelForConversation(tabId, conversationId).catch(error => {
           console.warn('[WebBrain] Could not cancel recovered conversation schedules:', error);
         });
+        if (typeof overlayStateByTab !== 'undefined') {
+          activeOverlayTabs.delete(tabId);
+          overlayStateByTab.delete(tabId);
+          browser.tabs.sendMessage(tabId, { type: 'WB_OVERLAY_CLEARED' }, { frameId: 0 }).catch(() => {});
+        }
         clearRunUiSnapshot(tabId);
         return { ok: true, ...state, record };
       } finally {
@@ -3978,11 +4525,17 @@ async function handleMessage(msg, sender) {
       const pendingFailureRecovery = agent._pendingFailureRecoveryForUi?.(tabId) || null;
       const pendingClarification = activeState.pendingCurrentClarification;
       const currentRunUi = runUiJournal.get(tabId);
+      if (activeState.guardChoiceId && (!isGuardChoicePanel(sender) || !activeState.running
+          || !starting?.guardChoiceMessage || starting.cancelled || detachedRunStarts.get(tabId) !== starting
+          || currentRunUi !== runUiSnapshot || requestedRunUi?.requestId !== starting.requestId
+          || requestedRunUi.status !== 'running')) {
+        activeState.guardChoiceId = '';
+      }
       if (pendingClarification && (!activeState.running || currentRunUi !== runUiSnapshot
           || !requestedRunUi || pendingClarification.requestId !== requestedRunUi.requestId
           || pendingClarification.runId !== activeState.runId
           || (requestedRunUi.runId && pendingClarification.runId !== requestedRunUi.runId)
-          || ['completed', 'stopped', 'failed', 'cancelled', 'clarification_required'].includes(requestedRunUi.status))) {
+          || ['completed', 'partial', 'stopped', 'failed', 'cancelled', 'clarification_required'].includes(requestedRunUi.status))) {
         activeState.pendingCurrentClarification = null;
       }
       const runUiDurable = !runUiSnapshot
@@ -3990,6 +4543,17 @@ async function handleMessage(msg, sender) {
       // Accepted corrections no live run owns (a restart interrupted their run).
       const unappliedSteeringCount = activeState.running || starting
         ? 0 : Number(await agent.unappliedSteeringCount?.(tabId)) || 0;
+      const overlayState = typeof overlayStateByTab !== 'undefined' ? overlayStateByTab.get(tabId) : null;
+      // Startup and tab-switch probes also read agent_run_state. Only the
+      // panel restoring this tab is about to apply a one-shot handoff.
+      const takeHandoff = msg.restoreOverlayHandoff === true
+        && sender?.url?.split(/[?#]/)[0] === browser.runtime.getURL('src/ui/sidepanel.html');
+      const focusComposer = takeHandoff && overlayState?.focusComposerOnSidePanel === true;
+      if (focusComposer) overlayState.focusComposerOnSidePanel = false;
+      const startDictation = takeHandoff && overlayState?.startDictationOnSidePanel === true;
+      if (startDictation) overlayState.startDictationOnSidePanel = false;
+      const overlayHandoff = takeHandoff && overlayState?.pendingSidepanelHandoff || null;
+      if (overlayHandoff) overlayState.pendingSidepanelHandoff = null;
       return {
         ok: true,
         ...conversationState,
@@ -4003,6 +4567,17 @@ async function handleMessage(msg, sender) {
         persistenceDegradedReason: activeState.persistenceDegradedReason || (!runUiDurable ? 'run_ui' : null),
         detachedError,
         runUi: requestedRunUi,
+        focusComposer,
+        startDictation,
+        overlayHandoff,
+        overlayTurns: Array.isArray(overlayState?.turns)
+          ? overlayState.turns.map(t => ({
+            requestId: t.requestId,
+            question: t.question,
+            answer: t.answer,
+            createdAt: t.createdAt,
+          }))
+          : [],
         unappliedSteeringCount,
       };
     }
@@ -4038,22 +4613,40 @@ async function handleMessage(msg, sender) {
       };
     }
 
+    // import_config is the user's /import. Like the launcher's patch it merges:
+    // only the settings in the file change and providers merge by id, so a file
+    // that carries one model cannot wipe the rest. msg.replace (/import
+    // --replace) restores a full snapshot instead: settings missing from the
+    // file return to their defaults and providers missing from it are dropped.
     case 'import_config':
     case 'import_config_patch': {
-      const imported = msg.action === 'import_config_patch'
+      const provisioning = msg.action === 'import_config_patch';
+      const merge = provisioning || msg.replace !== true;
+      const imported = merge
         ? parseConfigPatchImport(msg.json)
         : parseConfigImport(msg.json);
-      const settings = msg.action === 'import_config_patch'
+      const settings = merge
         ? mergeConfigPatchSettings(
           await browser.storage.local.get(['providers']),
           imported.settings,
         )
         : imported.settings;
+      // Managed credentials belong to the browser, never to an imported
+      // provider. A replacement must keep the official account transport.
+      if (!merge && agent.visualTrainingManaged === true && settings.providers) {
+        const stored = await browser.storage.local.get(['webbrainCloudManaged', 'providers']);
+        if (stored.webbrainCloudManaged === true) {
+          const cloud = stored.providers?.webbrain_cloud;
+          if (cloud?.baseUrl === 'https://webbrain.cloud/v1' && cloud.apiKey) {
+            settings.providers = { ...settings.providers, webbrain_cloud: cloud };
+          }
+        }
+      }
       // Exports carry Record traces only. A restored export brings full request
       // details along with it, as the Settings switch does. A provisioning
       // patch can turn both off, but never turns full request details on.
       const traceTiers = Object.hasOwn(settings, 'tracingEnabled')
-        && (msg.action === 'import_config' || settings.tracingEnabled !== true)
+        && (!provisioning || settings.tracingEnabled !== true)
         ? { losslessTrace: settings.tracingEnabled === true }
         : {};
       await browser.storage.local.set({ ...settings, ...traceTiers });
@@ -4080,6 +4673,7 @@ async function handleMessage(msg, sender) {
       agent._refreshSystemPrompts();
       return {
         ok: true,
+        mode: merge ? 'merge' : 'replace',
         settingCount: Object.keys(settings).length,
         ignoredKeys: imported.ignoredKeys,
       };
@@ -4327,8 +4921,21 @@ async function handleMessage(msg, sender) {
 
     case 'set_help_improve_preference': {
       if (typeof msg.enabled !== 'boolean') throw new Error('enabled must be a boolean');
+      // Safari keeps the research opt-in in the extension origin's storage so
+      // imported or synced provider settings can never enable it silently.
+      if (isSafariWebExtension()) {
+        setSafariResearchEnabled(msg.enabled);
+        if (!msg.enabled) void purgeCloudRuntimeOutbox().catch(() => {});
+        try {
+          await providerManager.load();
+        } catch (error) {
+          setSafariResearchEnabled(!msg.enabled);
+          throw error;
+        }
+        return { ok: true, enabled: msg.enabled };
+      }
       const stored = await browser.storage.local.get('helpImproveWebBrain');
-      const previousEnabled = stored.helpImproveWebBrain !== false;
+      const previousEnabled = stored.helpImproveWebBrain === true;
       await browser.storage.local.set({ helpImproveWebBrain: msg.enabled });
       try {
         await providerManager.load();
@@ -4384,6 +4991,17 @@ async function handleMessage(msg, sender) {
         providers: providerManager.getAll({ includeSidepanelOnly: msg.includeSidepanelOnly === true }),
         active: providerManager.activeProviderId,
       };
+    }
+
+    case 'safari_active_recipient': {
+      // ok:false (no thrown error) keeps this a quiet pre-flight probe for the
+      // panel and Settings; the run itself surfaces real provider errors.
+      if (!isSafariWebExtension()) return { ok: false };
+      try {
+        return { ok: true, recipient: activeSafariRecipient(providerManager.getActive()) };
+      } catch {
+        return { ok: false };
+      }
     }
 
     case 'get_active_prompt_tier': {
@@ -4444,15 +5062,15 @@ async function handleMessage(msg, sender) {
     }
 
     case 'd1_control': {
-      // The D1 controls are on the Decision tab of the Providers page.
+      // The D1 controls are in the Decision section of Settings.
       const api = globalThis.browser || globalThis.chrome;
       const page = sender.id === api.runtime.id ? String(sender.url || '').split(/[?#]/)[0] : '';
       // The install guide downloads D1 next to its local chat model: it reads
       // D1's status, checks the GPU, and starts or stops that download. Every
-      // other control stays on the Providers page.
+      // other control stays in Settings.
       const fromInstall = page === api.runtime.getURL('src/ui/install.html')
         && ['status', 'probe', 'download', 'stop'].includes(msg.command);
-      if (page !== api.runtime.getURL('src/ui/providers.html') && !fromInstall) return { success: false, error: 'D1 model controls are available only from the extension Providers page.' };
+      if (page !== api.runtime.getURL('src/ui/settings.html') && !fromInstall) return { success: false, error: 'D1 model controls are available only from the extension Settings page.' };
       try {
         await strictSecretModeReady;
         await visionModeReady;
@@ -4667,6 +5285,10 @@ async function handleMessage(msg, sender) {
       });
     }
 
+    case 'video_download_options_available':
+      await customSkillsReady;
+      return agent.canOfferVideoDownloadOptions(msg.tabId || sender.tab?.id);
+
     case 'get_page_info': {
       const tabId = msg.tabId || sender.tab?.id;
       try {
@@ -4695,8 +5317,36 @@ async function handleMessage(msg, sender) {
 // reliably — runtime.sendMessage can miss a sidepanel that isn't fully loaded.
 let uiScaleCommandQueue = Promise.resolve();
 browser.commands.onCommand.addListener(async (command, tab) => {
-  // _execute_sidebar_action is handled natively by Firefox — no need to forward
-  if (command === '_execute_sidebar_action') return;
+  // _execute_sidebar_action / _execute_browser_action are handled natively by Firefox
+  if (command === '_execute_sidebar_action' || command === '_execute_browser_action') return;
+  if (command === 'overlay-voice') {
+    if (!firefoxVoiceInputEnabled) return;
+    if (firefoxDictationEngine === 'browser' && inPageOverlayEnabled && tab?.id && canUseInPageOverlayUrl(tab.url) && !pdfResponseTabs.has(tab.id)) {
+      await triggerInPageOverlayVoice(tab);
+      return;
+    }
+    // Call sidebarAction.open() synchronously while Firefox's command user gesture is active.
+    const openPromise = browser.sidebarAction?.open?.();
+    if (!openPromise) return;
+    try { await openPromise; } catch { return; }
+    if (tab?.id) {
+      let st = overlayStateByTab.get(tab.id);
+      if (!st) {
+        st = { turns: [] };
+        overlayStateByTab.set(tab.id, st);
+      }
+      st.handedOffToSidePanel = true;
+      st.openOverlay = false;
+      st.focusComposerOnSidePanel = true;
+      st.startDictationOnSidePanel = !visibleSidebarWindows.has(tab.windowId);
+      activeOverlayTabs.delete(tab.id);
+      browser.tabs.sendMessage(tab.id, { type: 'WB_OVERLAY_DISMISS' }).catch(() => {});
+      if (!st.startDictationOnSidePanel) {
+        browser.runtime.sendMessage({ target: 'sidepanel', action: 'start_dictation', tabId: tab.id }).catch(() => {});
+      }
+    }
+    return;
+  }
   const scaleAction = uiScaleCommandAction(command);
   if (scaleAction) {
     uiScaleCommandQueue = uiScaleCommandQueue.then(async () => {
@@ -4728,3 +5378,5 @@ browser.runtime.onMessage.addListener((message, sender) => {
 browser.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && ['firefoxBidiEnabled', 'firefoxBidiPort'].some(key => changes[key] && changes[key].oldValue !== changes[key].newValue)) firefoxBidi.disconnect();
 });
+
+registerSelectionSaving();

@@ -6,17 +6,19 @@
 
 ## Main provider and assistive models
 
-The **Providers** page (`ui/providers.html`, opened from **More…** in the side
-panel's model menu or from the Settings header) selects the main model for
-conversation, planning and final replies on its **LLM** tab. Its other tabs hold
-the assistive models: Vision, Speech (speech to text), Generative (powering the
+The **Models** group in Settings (`ui/settings.html`, opened from **More…** in
+the side panel's model menu) selects the main model for conversation, planning
+and final replies in its **LLM** section. Its other sections hold the assistive
+models: Vision, Speech (speech to text), Generative (powering the
 `generate_image` agent tool), Decision models, and SafeSocial. Screenshot limits
-are in Settings → Budgets and screenshot redaction in Settings → Advanced.
+are in Settings → Advanced → Vision and screenshots → Image budget and
+screenshot redaction in Settings → Permissions & privacy.
 Configuring an assistive model does not replace the active provider. Decision models share one provider/model
 selection with separate completion, watch, scheduled-check, classification and browser
 decision switches. See [the settings guide](https://webbrain.one/docs/settings/#multimodal)
 and [data flow](privacy-and-data-flow.md#decision-models-and-completion-verification)
-for setup and disclosure details. Existing `#multimodal` settings links still work.
+for setup and disclosure details. Existing `#multimodal` settings links and old
+`providers.html` links still work: they open the matching Models section.
 
 In the side panel's composer, the model menu shows the selected provider's logo,
 the same as its row in the menu (Compass Max uses the Compass logo), and an
@@ -33,14 +35,16 @@ as `openrouter/free` identify the configured route; they do not establish which
 upstream model the router selected. Endpoint URLs, credentials, local model paths
 and private inference-profile ARNs are omitted from this identity context.
 
-### Gemini 4 Argon and new Muse models
+### Gemini 4 family and new Muse models
 
-The Providers page suggests `gemini-4-argon` on Google Gemini and
-`google/gemini-4-argon`, `meta/muse-wonder`, and `meta/muse-spark-open` on
+Settings → Models → LLM suggests `gemini-4-carbon`, `gemini-4-argon`,
+`gemini-4-neon`, and `gemini-4-hydrogen` on Google Gemini (and Google Vertex AI)
+and `google/gemini-4-carbon`, `google/gemini-4-argon`, `google/gemini-4-neon`,
+`google/gemini-4-hydrogen`, `meta/muse-wonder`, and `meta/muse-spark-open` on
 OpenRouter. These models support native tools and screenshot input. WebBrain
 infers their 1,048,576-token context unless a user or local runtime overrides it.
 
-Argon uses the existing Google OpenAI-compatible or OpenRouter Chat Completions
+The Gemini 4 family uses the existing Google OpenAI-compatible or OpenRouter Chat Completions
 route. Its synchronous output ceiling is 65,536 tokens; background long decode
 is not implemented. WebBrain reserves at least 32,768 tokens including thinking,
 omits ignored sampling controls, and maps unsupported thinking-off requests to
@@ -72,8 +76,8 @@ cannot establish live account access or upstream availability.
 
 A decision model answers the agent's fixed-choice questions (is the task
 finished, did a watch find what it waited for, what does a request say about an
-action) so the chat model does not have to. The Decision tab of the Providers
-page asks one question first:
+action) so the chat model does not have to. Settings → Models → Decision asks
+one question first:
 
 - **Auto** (default) needs no setup. In Chrome, once Compass VLD (the
   in-browser chat model, below: v6 2B, or Tiny v5 where it is the only one
@@ -85,8 +89,8 @@ page asks one question first:
   cannot see them. The WebGPU worker holds one model at a time, so a check would unload
   that model and the task's next turn or screenshot would load it again
   (`agent._inBrowserModels`). The Chrome install guide's **Download
-  local models** button downloads it, and so does Providers → WebGPU or
-  Apocalypse Mode. Without it, or while it would unload another model, a
+  local models** button downloads it, and so does the WebGPU card in
+  Settings → Models → LLM or Apocalypse Mode. Without it, or while it would unload another model, a
   downloaded D1 (below), which runs in its own worker, takes the same checks:
   **Download and load** under On → D1 downloads it, in both browsers, and D1
   serves Auto while that Download or Load stands: **Unload**, **Remove cached
@@ -197,8 +201,8 @@ sharing settings and existing privacy boundaries are not bypassed.
 WebGPU chat model itself, Compass VLD (v6 2B, or Tiny v5 where it is the only
 one downloaded), so one downloaded model serves chat, screenshots and
 decisions. It needs no extra download, key or endpoint:
-download that preset under Providers → WebGPU, in Apocalypse Mode or from the
-install guide first. Auto uses it by itself once it is downloaded, before a
+download that preset on the WebGPU card in Settings → Models → LLM, in
+Apocalypse Mode or from the install guide first. Auto uses it by itself once it is downloaded, before a
 downloaded D1; choosing it under On also sends it fast classifications, fast
 browser actions and semantic decisions. Each option is scored from a short
 continuation of the prefilled page state by a small probe trained on d1's
@@ -271,7 +275,7 @@ An older Cloud deployment falls through to the active LLM and existing checks.
 
 ### Generative Media
 
-Configure **Providers → Generative** for the
+Configure **Settings → Models → Generative** for the
 `generate_image` agent tool. Select one provider and save its settings:
 
 | Provider | Settings | Default image / video model | Generation |
@@ -279,6 +283,9 @@ Configure **Providers → Generative** for the
 | fal.ai | API key; image and video model IDs (optional) | `fal-ai/flux/schnell` / `xai/grok-imagine-video/v1.5/lite/text-to-video` | fal.ai queue API; existing saved fal.ai settings remain compatible |
 | OpenRouter | API key; image and video model IDs (optional) | `google/gemini-2.5-flash-image` / `x-ai/grok-imagine-video-1.5-lite` | [Dedicated Image API](https://openrouter.ai/docs/guides/overview/multimodal/image-generation) and video API; inline media appears in chat with a save link |
 | Comfy Router | Comfy API key; image and video `provider/model` IDs (optional), each with optional input JSON | `bfl/flux-2-pro` / `xai/grok-imagine-video-1.5-lite` | [Queued requests](https://docs.comfy.org/development/comfy-router/queued-delivery); hosted or inline media |
+| [Yir](https://yir.ai/?utm_source=github&utm_medium=integration&utm_campaign=webbrain) | Gateway API key and optional model IDs | `alibaba/z-image-turbo` / `google/veo-3.1-lite-generate-001` | Quotes each job, sets the quoted amount as its spending cap, then polls for a temporary media URL. Save results before the link expires. |
+| Atlas Cloud | API key; image and video model IDs (optional) | `black-forest-labs/flux-3/text-to-image` / `xai/grok-imagine-video-v1.5-lite/text-to-video` | Async `generateImage` / `generateVideo` tasks polled at `/api/v1/model/prediction/{id}`; hosted media; video inputs read from the model's public schema |
+| [Studio Router](https://studiorouter.com) | API key; image and video model IDs (optional) | `muse-image-2` / `muse-video-2` | Async jobs polled at `/v1/jobs/{id}`; hosted media whose links do not expire; what a model accepts is read from the public `/v1/models/{id}`. Each clip is submitted with one idempotency key. Stop ends the wait, but a job already accepted can still finish and be charged. |
 | ComfyUI (localhost) | Local server URL (default `http://127.0.0.1:8188`); image workflow JSON in API format, optional video workflow | — | Local `/prompt`, `/history/{prompt_id}`, and `/view` endpoints; no API key |
 
 Each provider has an image model and a video model. `generate_image` uses the
@@ -289,6 +296,17 @@ without a video workflow uses the image workflow. Settings saved when there was
 one model keep it as the image model; with OpenRouter, a saved model that the
 video catalog lists makes the videos instead, and calls that do not say what
 they want get a video from it, as before.
+
+fal.ai charges less for a lower resolution, so its videos are made at 480p by
+default. **Video resolution** in the Generative settings switches that to 720p
+(it is saved as `videoResolution`). It is a default only: a call that sets
+`resolution` uses that instead, and a model that takes no resolution, or does
+not list the chosen one, is asked for none and makes the video at its own
+default. WebBrain reads the model's schema to find out, which adds one free
+metadata read to a fal.ai video request that sets no video option (one that
+sets any already reads it). A failed read never stops a plain clip. OpenRouter
+Comfy Router and Atlas Cloud videos use the model's own default unless the call sets a
+resolution.
 
 For Comfy Router models with native inputs other than `prompt`, paste their input
 JSON in **Image model input JSON** or **Video model input JSON** and place
@@ -321,7 +339,7 @@ can charge for a partner generation already in flight. Inline media is limited t
 as media assets, so their previews and save links survive panel reopening without
 putting base64 bytes in the run journal or model context.
 
-With a fal.ai, OpenRouter or Comfy Router video model, a video can be longer
+With a fal.ai, OpenRouter, Comfy Router, Yir, Atlas Cloud or Studio Router video model, a video can be longer
 than one clip. The model estimates how long the requested video should run
 (`estimated_duration`). A single clip can set `duration`, `aspect_ratio` and
 `resolution`, which are checked against what the video model accepts before
@@ -351,7 +369,8 @@ ComfyUI workflow sets its own length and shape, so these options are refused
 there. A longer video is passed as `scenes`: WebBrain makes one clip per
 scene at a length the model offers (a scene longer than its longest clip is
 refused, so the agent splits it into scenes with their own prompts), generates
-up to three clips at a time with one retry each (none when the provider refuses
+up to three clips at a time with one retry each, after a five-second wait or the
+provider's `Retry-After` (none when the provider refuses
 the request, such as for lack of credit, or returns a clip that is not an MP4),
 downloads hosted clips (up to 160 MB each) without the API key, and joins them into one MP4
 without re-encoding (`src/*/src/agent/video-join.js`, which parses
@@ -375,6 +394,22 @@ the original estimate (`estimatedSeconds`),
 accepted plan (`plannedSeconds`), and `durationStatus`: `short`, `enough`,
 or `unverified`. A measured shortfall keeps the generated asset and reports
 incomplete delivery; hosted clips without a measured length stay unverified.
+A measured video may be a quarter second shorter than its target, and a tenth
+of a second more for each further clip it is made of (0.95 s for eight clips),
+since each clip ends on its own frame.
+A fal.ai request that is being made is not given up for a passing failure: a
+status or result read that fails with a network error, 5xx, 408 or 429 is tried
+again (five status reads, three result reads, waiting longer each time), and so
+is the download of a finished clip (three tries). When a clip fails for good,
+the clips still being made are cancelled and the finished ones are kept for 30
+minutes in the extension's IndexedDB (`webbrain_kept_video_clips`, at most
+160 MB together, oldest dropped first), so they outlive the background worker
+that Chrome stops soon after a run ends; the error says how many
+(`clipsKept`), and promises none when they could not be saved. A retry with the
+same `prompt`, shape and scenes (and, for Comfy Router, the same saved video
+model input) generates only the scenes that are missing or
+changed and reports `reusedClips`. Each kept clip is used once, expired ones
+are deleted, and a video that succeeded is generated anew when asked for again.
 Each requested video keeps its own duration obligation across retries, Continue,
 and worker restart. For multiple videos, use a distinct `video_id` per deliverable
 and reuse it on retries; a verified intro cannot satisfy a failed outro. Without
@@ -402,7 +437,7 @@ Inline bytes are shown in chat and excluded from model context.
 
 ### SafeSocial image classifier (experimental)
 
-**Providers → SafeSocial** optionally filters Instagram images
+**Settings → Models → SafeSocial** optionally filters Instagram images
 and video posters using the local, multilabel
 [EfficientNet-Lite0 classifier](https://huggingface.co/webbrain-one/safesocial-trigger-classifier-efficientnet-lite0).
 It is off by default and does not replace the chat or screenshot vision model.
@@ -476,6 +511,7 @@ class BaseLLMProvider {
 | `lmstudio`           | `openai`       | local    | (loaded model)                                                     | Auto metadata / override        |
 | `osaurus`            | `openai`       | local    | (required)                                                         | Off / manual toggle             |
 | `jan`                | `openai`       | local    | (loaded model)                                                     | Yes (default on)                |
+| `rapidmlx`           | `openai`       | local    | (required)                                                         | Off / manual toggle             |
 | `vllm`               | `openai`       | local    | (loaded model)                                                     | Yes (default on)                |
 | `sglang`             | `openai`       | local    | (loaded model)                                                     | Yes (default on)                |
 | `localai`            | `openai`       | local    | (loaded model)                                                     | Auto metadata / override        |
@@ -506,25 +542,42 @@ class BaseLLMProvider {
 
 The sidepanel also exposes `webbrain_cloud_max` as **WebBrain Compass XL**.
 It is a managed, sidepanel-only runtime profile rather than a second provider
-card on the Providers page. It uses the same endpoint and sends `model: max`; the hosted
+card in Settings → Models → LLM. It uses the same endpoint and sends `model: max`; the hosted
 backend returns `WebBrain Compass XL 1.0` and consumes usage credits at five
 times the standard rate.
 
 ### Extended provider catalog
 
-WebBrain also ships 85 disabled-by-default provider cards. Most are sourced
+WebBrain also ships 130 disabled-by-default provider cards. Most are sourced
 from the OpenCode provider catalog snapshot at commit
 `62e4641235d7847dadc60da37cca8a023dd54fc1`; provider-specific additions use
-their official API documentation. Together with the original cards, the
-Providers page lists **119 built-in providers on Chromium** and **118 on Firefox**; the
-difference is the Chromium-only in-browser WebGPU runtime.
+their official API documentation. Together with the original cards,
+Settings → Models → LLM lists **165 built-in providers on Chromium** and **164
+on Firefox**. The difference is the Chromium-only in-browser WebGPU runtime.
+
+**Inception (`inception`):** The [direct Mercury API and dashboard](https://docs.inceptionlabs.ai/support/wind-down) remain available through December 28, 2026. After that, `https://api.inceptionlabs.ai/v1` will stop serving requests. Save any needed records from the dashboard before the shutdown. WebBrain does not change saved provider settings or custom endpoints automatically.
+
+Settings → Models → LLM also includes **Private** (on-device runtimes, hardware-attested
+TEEs, and explicit zero-data-retention / no-logs endpoints) and **Uncensored**
+(abliterated and low-refusal providers) filter pills alongside **Local**,
+**Cloud**, and **Router**. Providers can belong to multiple categories—for example,
+`nearai` appears in **Router**, **Private**, and **Uncensored**.
 
 | IDs                                                                                                                                                                                                                                                                                                                        |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `api-route`, `302ai`, `abacus`, `aihubmix`, `alibaba-coding-plan`, `alibaba-coding-plan-cn`, `atlascloud`, `azure-cognitive-services`, `bailing`, `baseten`, `berget`, `cerebras`, `cheaperinference`, `chutes`, `clarifai`, `cloudferro-sherlock`, `cohere`, `cortecs`, `deepinfra`, `digitalocean`, `dinference`, `drun`, `evroc`, `fastrouter`, `friendli` |
-| `freebuff2api`, `google-vertex`, `google-vertex-anthropic`, `helicone`, `iflowcn`, `inception`, `inference`, `io-net`, `jiekou`, `kilo`, `kimi-for-coding`, `kuae-cloud-coding-plan`, `llama`, `lucidquery`, `meganova`, `minimax-cn-coding-plan`, `minimax-coding-plan`, `moark`, `modelscope`, `morph`                       |
-| `nano-gpt`, `nearai`, `nebius`, `nova`, `novita-ai`, `ollama-cloud`, `opencode`, `opencode-go`, `opper`, `orcarouter`, `ovhcloud`, `perplexity`, `perplexity-agent`, `poe`, `pollinations`, `privatemode-ai`, `qihang-ai`, `qiniu-ai`, `requesty`, `runcrate`, `scaleway`, `siliconflow`, `siliconflow-cn`, `stackit`        |
-| `stepfun`, `submodel`, `synthetic`, `tencent-coding-plan`, `upstage`, `v0`, `venice`, `vercel`, `vivgrid`, `vultr`, `wandb`, `xiaomi`, `zai-coding-plan`, `zenmux`, `zhipuai`, `zhipuai-coding-plan`                                                                                                                       |
+| `api-route`, `302ai`, `abacus`, `abliteration`, `aihubmix`, `alibaba-coding-plan`, `alibaba-coding-plan-cn`, `atlara`, `atlascloud`, `azure-cognitive-services`, `bailing`, `baseten`, `berget`, `cerebras`, `cheaperinference`, `chutes`, `clarifai`, `cloudferro-sherlock`, `cohere`, `cortecs`, `deepinfra`, `digitalocean`, `dinference`, `drun`, `evroc`, `fastrouter`, `friendli` |
+| `freebuff2api`, `gmicloud`, `google-vertex`, `google-vertex-anthropic`, `helicone`, `hopscotch`, `iflowcn`, `impact-relay`, `inception`, `inference`, `io-net`, `jiekou`, `kilo`, `kimi-for-coding`, `kuae-cloud-coding-plan`, `kunavo`, `llama`, `llmtr`, `lucidquery`, `meganova`, `minimax-cn-coding-plan`, `minimax-coding-plan`, `moark`, `modelscope`, `morph`       |
+| `nano-gpt`, `nearai`, `nebius`, `niceai`, `nova`, `novita-ai`, `ollama-cloud`, `opencode`, `opencode-go`, `opper`, `orcarouter`, `ovhcloud`, `perplexity`, `perplexity-agent`, `poe`, `pollinations`, `privatemode-ai`, `qihang-ai`, `qiniu-ai`, `requesty`, `runcrate`, `scaleway`, `siliconflow`, `siliconflow-cn`, `stackit`        |
+| `stepfun`, `straitly`, `submodel`, `synthetic`, `tencent-coding-plan`, `upstage`, `v0`, `venice`, `vercel`, `vivgrid`, `vultr`, `wandb`, `worldrouter`, `xiaomi`, `xindu`, `zai-coding-plan`, `zenmux`, `zhipuai`, `zhipuai-coding-plan`                                                                                                        |
+| `cloudgpu`                                                                                                                                                                                                                                                                                                                     |
+| `standardcompute`                                                                                                                                                                                                                                                                                                              |
+| `openllm`                                                                                                                                                                                                                                                                                                                      |
+| `aigrow`                                                                                                                                                                                                                                                                                                                       |
+| `onomeo`                                                                                                                                                                                                                                                                                                                       |
+| `teamorouter`                                                                                                                                                                                                                                                                                                                  |
+| `maple`, `strata` |
+| `bf16`, `bitcoin-com-ai`, `dagon`, `experientiallabs`, `heabsy`, `lebrel`, `lutheos`, `lyber`, `martllm`, `nodecode`, `notholy`, `openuncensored`, `phala`, `redpill`, `refuseless`, `routerhub`, `scrokroad`, `silkcompute`, `uncensoredai`, `uncensoredlabs`, `uncensoredllm`, `unlid`, `unquant`, `unrestrictable`, `unrestricted-sh` |
+| `morse` |
 
 Most use the OpenAI-compatible Chat Completions contract and bearer API keys.
 The exceptions are:
@@ -550,11 +603,27 @@ select a model with **Load Models**. Enter a proxy API key only when its
 `API_KEYS` access control is enabled; Freebuff authentication tokens remain on
 the proxy server and are never entered into WebBrain.
 
+#### Strata and Maple Proxy
+
+Both cards default to `http://127.0.0.1:8080/v1`. To run both services at once,
+configure separate ports and enter each service's URL on its card.
+
+- **Strata (Local)** runs inference on your computer. Start a model in Strata
+  and select it with **Load Models**. Enter the server key if authentication
+  is enabled, and set the context window to match the loaded model.
+  [Strata connection guide](https://github.com/Niko1221/Strata/blob/main/docs/TERMINAL_LAUNCH.md#connect-your-apps-strata-connect)
+- **Maple Proxy** forwards inference to Maple. For browser access, enable
+  CORS in Maple Research's Local Proxy or run the standalone Docker image
+  bound to loopback. Enter a Maple API key. The default model is
+  `gpt-oss-120b`. Use **Load Models** or enter a chat model ID. For a
+  different model, set its context window and enable vision if it accepts images.
+  [Maple Proxy setup](https://maple.ai/docs/proxy) · [Maple Docker setup](https://maple.ai/docs/proxy/configuration) · [Maple model capabilities](https://maple.ai/docs/proxy/models)
+
 #### IO.NET and Synthetic
 
 [IO.NET](https://io.net/docs/guides/intelligence/io-intelligence) and
 [Synthetic](https://synthetic.new/) are built-in OpenAI-compatible cloud
-providers. Add each service's bearer API key in its card on the Providers page, choose a
+providers. Add each service's bearer API key in its card in Settings → Models → LLM, choose a
 model, save, and select the provider.
 
 #### NEAR AI Cloud
@@ -569,7 +638,7 @@ same API and billing but do not inherit the TEE privacy guarantees. See the
 [OpenAI compatibility](https://docs.near.ai/cloud/guides/openai-compatibility)
 guides.
 
-In WebBrain, open **Providers -> LLM -> NEAR AI Cloud**. Generate an API
+In WebBrain, open **Settings -> Models -> LLM -> NEAR AI Cloud**. Generate an API
 key from the [NEAR AI Cloud dashboard](https://cloud.near.ai/), paste it into
 the card, keep the default `z-ai/glm-5.3-flash` model, then click **Test
 Connection**. If selecting a model with a smaller context window, such as
@@ -585,7 +654,7 @@ models from several labs; model IDs are bare (such as `gpt-5.4-mini`,
 `claude-sonnet-5`, `gemini-3.5-flash`, and `deepseek-v4-flash`). See the
 [docs](https://cheaperinference.com/docs).
 
-In WebBrain, open **Providers -> LLM -> Cheaper Inference**. Paste an API key
+In WebBrain, open **Settings -> Models -> LLM -> Cheaper Inference**. Paste an API key
 into the card, keep the default `gpt-5.4-mini` model (400000 tokens), then
 click **Test Connection**. Interactive Ask streaming, tool calls, and vision
 work through the existing OpenAI-compatible path.
@@ -599,7 +668,7 @@ work through the existing OpenAI-compatible path.
 `provider/model` ID such as `anthropic/claude-sonnet-4-6` pins one route. See
 the [docs](https://docs.opper.ai).
 
-In WebBrain, open **Providers -> LLM -> Opper**. Create an API key at
+In WebBrain, open **Settings -> Models -> LLM -> Opper**. Create an API key at
 [platform.opper.ai](https://platform.opper.ai), paste it into the card, keep
 the default `gpt-5.4-mini` model (400000 tokens), then click **Test
 Connection**. Interactive Ask streaming, tool calls, and vision work through
@@ -608,7 +677,7 @@ the existing OpenAI-compatible path.
 #### API Route
 
 [API Route](https://api-route.com) is an OpenAI-compatible provider at
-`https://global.api-route.com/v1`. Open **Providers -> LLM -> API Route**, enter
+`https://global.api-route.com/v1`. Open **Settings -> Models -> LLM -> API Route**, enter
 your own API key, keep the default model `gpt-6.1-sol`, and click **Test
 Connection**. API Route bills usage separately. The card starts disabled.
 
@@ -617,16 +686,43 @@ OpenAI-compatible path. The 32768-token context setting is a conservative
 application budget, not an advertised model context limit; adjust it to a limit
 verified for your selected model and account.
 
+#### Abliteration.ai
+
+[Abliteration.ai](https://abliteration.ai) uses the OpenAI-compatible
+`https://api.abliteration.ai/v1` endpoint with bearer API keys. Open **Settings
+→ Models → LLM → Abliteration.ai**, create a key in the
+[console](https://abliteration.ai/console), save it, test the connection, and
+select the provider for chat.
+
+The default is **Abliterated Large Flash** (`abliterated-model-large-flash`),
+with text and image inputs, tool calling, and streaming. Its documented context
+window is 1,048,576 tokens and its output ceiling is 262,144 tokens. The initial
+cost estimates per million tokens are $1 input, $0.10 cached input, and $2 output.
+See the [model specifications](https://docs.abliteration.ai/models),
+[OpenAI API compatibility](https://docs.abliteration.ai/api/openai-compatibility),
+and [pricing](https://abliteration.ai/pricing).
+
+The card starts disabled until configured. If you enter another model manually,
+update the context/output limits and vision setting to match it; Large v2 is
+text-only. Its [image API](https://docs.abliteration.ai/capabilities/images)
+currently accepts at most four images across the request history. WebBrain
+declares this as `maxImagesPerRequest: 4`: vision mode refreshes the full frame
+before another patch would exceed the budget, and retained zooms share that
+budget with the frame and user attachments. Attachments are never silently
+dropped; if they leave no room for the required frame, or an Ask request has
+too many images, WebBrain reports the limit before making an API request.
+Providers without this capability keep their existing image-history behavior.
+
 #### Atlas Cloud
 
-[Atlas Cloud](https://www.atlascloud.ai) is an OpenAI-compatible LLM gateway at
+[Atlas Cloud](https://www.atlascloud.ai?utm_source=github&utm_medium=link&utm_campaign=webbrain) is an OpenAI-compatible LLM gateway at
 `https://api.atlascloud.ai/v1`. One API key gives access to models from several
 labs; model IDs carry the lab prefix (such as `qwen/qwen3.7-plus`,
 `deepseek-ai/deepseek-v4-flash`, and `moonshotai/kimi-k2.6`). The live list is
 public at `https://api.atlascloud.ai/v1/models`. Create a key in the
 [console](https://console.atlascloud.ai/api-keys).
 
-In WebBrain, open **Providers -> LLM -> Atlas Cloud**. Paste an API key into
+In WebBrain, open **Settings -> Models -> LLM -> Atlas Cloud**. Paste an API key into
 the card, keep the default `qwen/qwen3.7-plus` model (1000000 tokens), then
 click **Test Connection**. Interactive Ask streaming, tool calls, and vision
 work through the existing OpenAI-compatible path. Vision depends on the model:
@@ -641,12 +737,445 @@ prefix (such as `deepseek-ai/DeepSeek-V4.1-Flash`, `zai-org/GLM-5.3`, and
 See the [docs](https://runcrate.ai/docs) and create a key in the
 [dashboard](https://runcrate.ai/dashboard/api-keys).
 
-In WebBrain, open **Providers -> LLM -> Runcrate**. Paste an API key into the
+In WebBrain, open **Settings -> Models -> LLM -> Runcrate**. Paste an API key into the
 card, keep the default `deepseek-ai/DeepSeek-V4.1-Flash` model (1048576 tokens),
 then click **Test Connection**. Interactive Ask streaming and tool calls work
 through the existing OpenAI-compatible path. The card starts with vision off
 because the default model is text-only; enable it for a vision model such as
 `moonshotai/Kimi-K3`.
+
+#### CloudGPU
+
+[CloudGPU](https://cloudgpu.app) serves DeepSeek, Kimi, GLM, MiniMax, Qwen and
+more through an OpenAI-compatible API at `https://cloudgpu.app/v1`. The live
+model list is at `https://cloudgpu.app/v1/models`.
+
+In WebBrain, open **Settings -> Models -> LLM -> CloudGPU**. Paste an API key into the
+card, keep the default `deepseek-v4-flash` model (131072 tokens), then click
+**Test Connection**. Interactive Ask streaming and tool calls work through the
+existing OpenAI-compatible path. The card starts with vision off because the
+default model is text-only.
+
+#### Standard Compute
+
+[Standard Compute](https://standardcompute.com) offers an OpenAI-compatible API
+at `https://api.stdcmpt.com/v1`. The default `StandardCompute` model is routed:
+each request goes to the cheapest enabled model that can handle it. A specific
+model from the live list at `https://api.stdcmpt.com/v1/models` can be picked
+instead.
+
+In WebBrain, open **Settings -> Models -> LLM -> Standard Compute**. Paste an API key
+from the dashboard into the card, keep the default `StandardCompute` model
+(1000000 tokens), then click **Test Connection**. Interactive Ask streaming and
+tool calls work through the existing OpenAI-compatible path. The card starts
+with vision off.
+
+#### OpenLLM
+
+[OpenLLM](https://www.openllm.sh) routes API keys, OAuth subscription accounts
+(Claude, ChatGPT and others) and local models through one endpoint. The card
+uses the cloud endpoint `https://www.openllm.sh/v1` with an `sk-llm-...` key
+(sent as a Bearer token). Create a key at [openllm.sh](https://www.openllm.sh)
+and see the [docs](https://docs.openllm.sh). Model IDs are
+`<provider>/<model>`, and the built-in chain aliases `lite` (fast), `plus` and
+`ultra` (most capable) are the card's suggestions. The live list is at
+`https://www.openllm.sh/v1/models` and requires the key; an alias is missing
+from it if the account disabled it.
+
+In WebBrain, open **Settings -> Models -> LLM -> OpenLLM**. Paste an API key into the
+card, keep the default `lite` model (200000 tokens, a conservative budget since
+the real window depends on the account's connections), then click
+**Test Connection**. Interactive Ask streaming and tool calls work through the
+existing OpenAI-compatible path. The card starts with vision off; enable it if
+the model you pick accepts images.
+
+To use the local OpenLLM daemon instead (macOS and Linux, installed with
+`curl -fsSL https://www.openllm.sh/install | bash`), change the card's base URL
+to `http://127.0.0.1:8787/v1` and leave the API key blank.
+
+#### AIGROW
+
+[AIGROW](https://aigrow.gg/ai-api) is a prepaid API for Claude, GPT, Gemini,
+Grok, Qwen and Kimi models behind one OpenAI-compatible endpoint,
+`https://aigrow.gg/v1`, with a Bearer key from the
+[dashboard](https://aigrow.gg/dashboard/api). Model IDs are plain slugs without
+a vendor prefix (`claude-haiku-5.5`, `claude-sonnet-5.5`, `gpt-6.2-sol`,
+`gemini-4-neon` and others); the live list with per-token prices is public at
+`https://aigrow.gg/v1/models`.
+
+In WebBrain, open **Settings -> Models -> LLM -> AIGROW**. Paste an API key into the
+card, keep the default `claude-haiku-5.5` model (1000000 tokens), then click
+**Test Connection**. Interactive Ask streaming, tool calls and screenshots work
+through the existing OpenAI-compatible path, so the card starts with vision on.
+
+The model picker suggests Claude routes that honor **Max output (tokens)**.
+For manually entered GPT, Grok 4.7 and Qwen3.8 Max models, AIGROW can exceed
+that setting and bill for all generated tokens. WebBrain defaults to a
+500,000-token context window for Grok 4.7 on AIGROW.
+[AIGROW model differences](https://aigrow.gg/ai-api/genuine-models#differences)
+
+#### onomeo
+
+[onomeo](https://onomeo.com) is an OpenAI-compatible API for Claude, GPT,
+DeepSeek and other models behind one endpoint, `https://onomeo.com/v1`, with a
+Bearer key from the [dashboard](https://onomeo.com/dashboard). Model IDs are
+plain slugs without a vendor prefix (`deepseek-v4.1-flash`, `claude-sonnet-5.5`,
+`claude-opus-5.5`, `gpt-6.1-sol` and others); `GET https://onomeo.com/v1/models`
+with a key returns the list, and the [models page](https://onomeo.com/models)
+shows current availability and pricing. Onomeo offers limited free access to
+eligible models; DeepSeek usage is billed from the prepaid balance after a top-up,
+and Claude and other premium models require a funded account for API access.
+Check [current billing rules](https://onomeo.com/help) before using the provider.
+
+In WebBrain, open **Settings → Models → LLM → onomeo**, paste your API key,
+and click **Test Connection**. The default `deepseek-v4.1-flash` model has a
+nominal one-million-token context, not a free-tier request allowance. Onomeo
+can refuse a free request above 32,000 of its counted units across the prompt,
+history, and file text; these units are not model tokens. Keep free sessions
+short or lower the WebBrain context setting. The
+[API accepts up to eight images per request](https://onomeo.com/integrations)
+and also limits individual images and total request size.
+
+This is an **opt-in cloud provider**, not local inference. Prompts, page
+context and, when enabled, screenshots leave the browser. Onomeo says its
+operator can read excerpts of the most recent 100 API requests and responses
+per account for up to 30 days. Its
+[default model's privacy notice](https://onomeo.com/models/deepseek-v4.1-flash)
+says the upstream model provider may use prompts and answers for training.
+Do not use this provider with sensitive page content.
+
+#### TeamoRouter
+
+[TeamoRouter](https://teamorouter.com) is an OpenAI-compatible gateway for GLM,
+Kimi, DeepSeek, Qwen, Claude, GPT and Gemini models behind one endpoint,
+`https://api.teamorouter.com/v1`, with a Bearer key from the
+[dashboard](https://teamorouter.com/dashboard?tab=api-keys). Model IDs are plain
+slugs without a vendor prefix (`deepseek-v4-flash`, `glm-5.3`, `kimi-k3.1-pro`,
+`claude-sonnet-5-5`, `gpt-6.2-astra` and others); `GET
+https://api.teamorouter.com/v1/models` with a key returns the list, and the
+[models page](https://teamorouter.com/models) shows prices. Usage is prepaid and
+billed per token.
+
+In WebBrain, open **Settings → Models → LLM → TeamoRouter**, paste your API key,
+keep the default [`deepseek-v4-flash`](https://teamorouter.com/models/deepseek-v4-flash)
+model (1 million tokens of context), then click
+**Test Connection**. Interactive Ask streaming and tool calls work through the
+existing OpenAI-compatible path. The default model is text-only, so the card
+starts with vision off.
+
+This is an **opt-in cloud provider**, not local inference. Prompts, page
+context and, when enabled, screenshots leave the browser and are sent to
+TeamoRouter and the upstream model provider. See the
+[privacy policy](https://teamorouter.com/privacy).
+
+#### LLMTR
+
+[LLMTR](https://llmtr.com) is a prepaid OpenAI-compatible gateway for Qwen,
+MiniMax, Mistral, Gemini and other models behind one endpoint,
+`https://llmtr.com/v1`, with a Bearer key from the
+[dashboard](https://llmtr.com/dashboard/keys). Model IDs use a `vendor/model`
+prefix (`qwen/qwen3.8-flash`, `qwen/qwen3.8-max`, `mistral/mistral-large-4`,
+`qwen/qwen3.8-27b-free` and others); `GET https://llmtr.com/v1/models`
+returns the live list, and the [models page](https://llmtr.com/models) shows
+prices. Usage is prepaid and billed per token.
+
+In WebBrain, open **Settings → Models → LLM → LLMTR**, paste your API key,
+keep the default `qwen/qwen3.8-flash` model (1 million tokens of context),
+then click **Test Connection**. Interactive Ask streaming and tool calls work
+through the existing OpenAI-compatible path. The default model accepts images,
+so the card starts with vision on. If you switch to `qwen/qwen3.8-27b-free`
+(free with a daily usage quota), lower **Context window** to `131042` (and
+**Max output** to `16384` or less) to match its limits.
+
+This is an **opt-in cloud provider**, not local inference. Prompts, page
+context and, when enabled, screenshots leave the browser and are sent to
+LLMTR and the upstream model provider. See the
+[privacy policy](https://llmtr.com/privacy).
+
+#### WorldRouter
+
+[WorldRouter](https://router.worldclaw.ai) is an OpenAI-compatible gateway for
+Claude, GPT, Gemini, DeepSeek, GLM, Kimi and other models behind one endpoint,
+`https://inference-api.worldrouter.ai/v1`, with a Bearer key from the
+[console](https://router.worldclaw.ai). Model IDs are plain slugs without a
+vendor prefix (`deepseek-v4-flash`, `deepseek-v4-pro`, `glm-5.3`, `kimi-k3` and
+others), and a suffix such as `:value-lite` selects one of WorldRouter's pricing
+routes for the same model (`claude-opus-5-5:value-lite`); `GET
+https://inference-api.worldrouter.ai/v1/models` with a key returns the list, and
+the [models page](https://router.worldclaw.ai/models) shows prices. Usage is
+prepaid and billed per token.
+
+In WebBrain, open **Settings → Models → LLM → WorldRouter**, paste your API key,
+keep the default [`claude-opus-5-5:value-lite`](https://router.worldclaw.ai/models/claude-opus-5-5)
+model (1 million tokens of context), then click **Test Connection**. Interactive
+Ask streaming and tool calls work through the existing OpenAI-compatible path.
+The default model accepts images, so the card starts with vision on, and
+WebBrain keeps images off for the text-only slugs it knows
+(`deepseek-v4-flash`, `deepseek-v4-pro`, `glm-5.3`) even when the card's
+**Vision** switch is on. The card ships without token rates, so cost tracking
+uses WebBrain's conservative defaults until you enter the per-model rates from
+the pricing page.
+
+This is an **opt-in cloud provider**, not local inference. Prompts, page
+context and, when enabled, screenshots leave the browser and are sent to
+WorldRouter and the upstream model provider.
+
+#### Xindu
+
+The Xindu card is for text models that accept OpenAI Responses. Under
+**Settings → Models → LLM → Xindu**, paste a key for a GPT group and click
+**Load models**. The extension fetches only that key's catalog from
+`https://xindu.xyz/v1/models`. Select a model before testing the connection.
+Changing keys clears the suggestions. Load them again to choose a model
+available to the new group.
+
+Discovery respects explicit Responses endpoint metadata. When entries have
+only IDs, it suggests numbered GPT text models. Enter the exact ID manually
+for other Responses aliases. A listed model can still lack routing or
+billing access. Check the [group documentation](https://xindu.xyz/docs)
+before using **Test Connection**, which sends a potentially billable
+request to `/v1/responses`.
+
+The card starts disabled, with no model selected, vision and tools off,
+and a conservative 32,768-token working budget. Adjust the context budget
+and pricing to your model and group. Using the card sends prompts and
+included page context to Xindu and its upstream provider.
+
+#### Impact Relay
+
+[Impact Relay](https://impact-relay.com) is a prepaid OpenAI-compatible gateway
+for Claude, GPT, Gemini, Grok and open-weight models behind one endpoint,
+`https://api.impact-relay.com/v1`, with a Bearer key from the
+[API keys page](https://impact-relay.com/api-keys). Model IDs are plain slugs
+without a vendor prefix (`qwen3.8-27b-free`, `gemma-4-26b-free`,
+`claude-sonnet-5-5`, `gpt-6.2-sol`, `gemini-3.8-flash` and others); `GET
+https://api.impact-relay.com/v1/models` returns the live list with context
+windows and prices, and the [models page](https://impact-relay.com/models)
+shows the same. Usage is billed per token from a prepaid balance; models whose
+ID ends in `-free` cost nothing but can answer `503` when their capacity is
+used up.
+
+In WebBrain, open **Settings → Models → LLM → Impact Relay**, paste your API
+key, keep the default `qwen3.8-27b-free` model (131072 tokens of context, up to
+16384 output tokens), then click **Test Connection**. Interactive Ask streaming
+and tool calls work through the existing OpenAI-compatible path. The default
+model accepts images, so the card starts with vision on. The card keeps the
+default model's limits for every model: if you switch to a larger one, raise
+**Context window** and **Max output** to the values `/v1/models` reports for it
+(for example `1000000` and `128000` for `claude-sonnet-5-5`). Slugs that
+`/v1/models` lists without `vision` (`glm-5.4-uncensored`,
+`abliterated-model-large-v2`, `kimi-k3.1-pro-abliterated`,
+`deepseek-v4-pro-uncensored`, `beam-1-free`) never receive screenshots, even
+with the card's vision switch on. Turn **Vision** off yourself for a text-only
+slug added later. The card ships without token rates, so cost tracking uses
+WebBrain's conservative defaults until you enter the per-model rates from the
+models page.
+
+This is an **opt-in cloud provider**, not local inference. Prompts, page
+context and, when enabled, screenshots leave the browser and are sent to
+Impact Relay and the upstream model provider. See the
+[privacy policy](https://impact-relay.com/privacy).
+
+#### Straitly
+
+[Straitly](https://straitly.ai) is an OpenAI-compatible gateway for Claude,
+GPT, Gemini, Grok, DeepSeek, Qwen, GLM, Kimi and other models behind one
+endpoint, `https://api.straitly.ai/v1`, with a Bearer key from the
+[API keys page](https://straitly.ai/app/keys). Model IDs follow the vendor
+slugs (`deepseek/deepseek-v4-1-flash-1017`, `claude-sonnet-5-5`,
+`claude-fable-5.2`, `gpt-6.1-sol`, `gemini-4-argon`, `qwen/qwen3.8-max` and
+others); `GET https://api.straitly.ai/v1/models` with a key returns the live
+list, and the [models page](https://straitly.ai/models) shows prices. Usage is
+billed per token.
+
+In WebBrain, open **Settings → Models → LLM → Straitly**, paste your API key,
+keep the default `deepseek/deepseek-v4-1-flash-1017` model (1048576 tokens of
+context), then click **Test Connection**. Interactive Ask streaming and tool
+calls work through the existing OpenAI-compatible path. The default model
+accepts images, so the card starts with vision on. The default model reasons
+before it answers, so the card probes with 48 output tokens instead of 5. The
+initial cost estimates per million tokens are $0.09 input, $0.0018 cached input
+and $0.36 output for the default model; update them from the
+[models page](https://straitly.ai/models) if you switch to a model with
+different prices.
+
+This is an **opt-in cloud provider**, not local inference. Prompts, page
+context and, when enabled, screenshots leave the browser and are sent to
+Straitly and the upstream model provider. See the
+[privacy policy](https://straitly.ai/privacy).
+
+#### Atlara
+
+[Atlara](https://atlara.ai) is an OpenAI-compatible API at
+`https://api.atlara.ai/v1`: one key for open models (DeepSeek, GLM, Qwen) and
+for Claude, GPT and Gemini, with a Bearer key from
+[cloud.atlara.ai](https://cloud.atlara.ai). Model IDs are Atlara's catalogue
+names (`DeepSeek-V4.1-Flash`, `GLM-5.3`, `qwen/qwen3.8-27b`,
+`claude-haiku-5.5`, `sonnet-5.5`, `gpt-sol-6.2` and others);
+`GET https://api.atlara.ai/v1/models` with a key returns the list your key can
+use. Usage is billed per token from prepaid credit.
+
+In WebBrain, open **Settings → Models → LLM → Atlara**, paste your API key,
+keep the default `DeepSeek-V4.1-Flash` model (1,000,000 tokens of context),
+then click **Test Connection**. Interactive Ask streaming and tool calls work
+through the existing OpenAI-compatible path. The default model accepts images,
+so the card starts with vision on. The initial cost estimates per million
+tokens are $0.1575 input and $0.4725 output for the default model; update them
+if you switch to a model with different prices.
+
+This is an **opt-in cloud provider**, not local inference. Prompts, page
+context and, when enabled, screenshots leave the browser and are sent to
+Atlara and the upstream model provider. See the
+[privacy policy](https://atlara.ai/privacy).
+
+#### Kunavo
+
+In **Settings → Models → LLM → Kunavo**, enter a
+[Kunavo inference key](https://kunavo.com/docs/authentication#api-keys).
+The card uses OpenAI-compatible Chat Completions at
+`https://api.kunavo.com/v1`. **Test Connection** sends a short request
+that can use prepaid credit.
+
+Use the full model ID. For example, select `claude-sonnet-4-6` for Sonnet 4.6.
+If you get a model 404, check `GET /v1/models` for the exact ID and make sure
+its `kunavo.endpoint` is `chat`. The list also contains media models.
+
+The default `claude-haiku-4-5` supports images, tools and streaming with a
+200,000-token context window. Its initial estimates per million tokens are
+$0.70 input and $3.50 output. Check the model's context limit and rates when
+switching models.
+
+This cloud provider starts disabled. When you enable and use it, prompts,
+page context and any screenshots you include go to Kunavo and the upstream
+model provider. See the [privacy policy](https://kunavo.com/legal/privacy).
+
+#### Hopscotch
+
+[Hopscotch](https://hopscotchlabs.ai) is an OpenAI-compatible LLM router at
+`https://api.hopscotchlabs.ai/v1`, with a Bearer API key from the
+[Keys page](https://platform.hopscotchlabs.ai/keys). Model IDs are pinned as
+`provider/model` (`z-ai/glm-5.3`, `google-aistudio/gemini-4-neon`,
+`anthropic/claude-sonnet-4-6` and others); `GET /v1/models` with your key
+returns the live list. Bare IDs without the provider prefix are rejected.
+
+In WebBrain, open **Settings → Models → LLM → Hopscotch**, paste your API key,
+keep the default `z-ai/glm-5.3` model (1 million tokens of context, text only),
+then click **Test Connection**. Interactive Ask streaming and tool calls work
+through the existing OpenAI-compatible path. The card starts with vision off;
+turn it on if you switch to a model that accepts images, such as
+`google-aistudio/gemini-4-neon`. WebBrain sends `temperature`, which the Claude 5.5
+and Kimi K3.1 Pro IDs refuse, so the suggested models are ones that accept it. Hopscotch has no embeddings endpoint. See the
+[integration docs](https://docs.hopscotchlabs.ai/integrations/overview).
+
+This is an **opt-in cloud provider**, not local inference. Prompts, page
+context and, when enabled, screenshots leave the browser and are sent to
+Hopscotch and the upstream model provider. See the
+[privacy policy](https://hopscotchlabs.ai/privacy).
+
+#### NiceAI
+
+In **Settings → Models → LLM → NiceAI**, enter a NiceAI API key from the
+[NiceAI console](https://niceai.dev/keys) and choose a group that includes the
+model you want. The card uses OpenAI-compatible Chat Completions at
+`https://api.niceai.dev/v1`. **Test Connection** sends a short request
+that is billed to your NiceAI balance.
+
+Use the model ID exactly as listed by `GET https://api.niceai.dev/v1/models`
+with your key, for example `gpt-6.2-sol` (the default) or `gpt-6.3-astra`.
+The list only shows models available to that key's group. Setup guides are in
+the [NiceAI docs](https://wiki.niceai.dev).
+
+This cloud provider starts disabled. When you enable and use it, prompts,
+page context and any screenshots you include go to [NiceAI](https://niceai.dev)
+and the upstream model provider.
+
+#### bf16.ai
+
+[bf16.ai](https://bf16.ai) is an OpenAI-compatible gateway for uncensored
+open-weight models (DeepSeek, Qwen, GLM and Kimi) behind one endpoint,
+`https://api.bf16.ai/v1`, with a Bearer key (`sk-bf16-v1-...`) from the
+[API keys page](https://bf16.ai/dashboard/keys). Model IDs use vendor prefixes
+(`deepseek/deepseek-v4.1-flash-uncensored`,
+`deepseek/deepseek-v4.1-flash-uncensored-fast`,
+`qwen/qwen4-35b-a3b-uncensored`, `zai-org/glm-5.3-flash-uncensored`,
+`zai-org/glm-5.3-uncensored`, `moonshotai/kimi-k3.1-pro-uncensored`) alongside
+smart-router aliases (`bf16/auto`, `bf16/auto:fast`, `bf16/auto:coding`,
+`bf16/auto:reasoning`); `GET https://api.bf16.ai/v1/models` returns the live
+list with context windows, capabilities and prices, and the
+[models page](https://bf16.ai/models) shows the same. Usage is billed per token
+from prepaid credit.
+
+In WebBrain, open **Settings → Models → LLM → bf16.ai**, paste your API key,
+keep the default `deepseek/deepseek-v4.1-flash-uncensored` model (1,048,576
+tokens of context, up to 131,072 output tokens), then click **Test Connection**.
+Interactive Ask streaming and tool calls work through the existing
+OpenAI-compatible path. The default model accepts images, so the card starts
+with vision on; `zai-org/glm-5.3-uncensored` is text-only and automatically
+skips screenshots even when the card's vision switch is on. The default model
+reasons before it answers, so the card probes with 48 output tokens instead of
+5. The initial cost estimates per million tokens are $0.24 input, $0.045 cached
+input and $0.90 output for the default model; update them from the
+[models page](https://bf16.ai/models) if you switch to a model with different
+prices.
+
+This is an **opt-in cloud provider**, not local inference. Prompts, page
+context and, when enabled, screenshots leave the browser and are sent to
+bf16.ai and its upstream zero-training inference providers. See the
+[privacy policy](https://bf16.ai/privacy).
+
+#### GMI Cloud
+
+[GMI Cloud](https://www.gmicloud.ai) is a GPU cloud that also serves models
+through an OpenAI-compatible API at `https://api.gmi-serving.com/v1`, with a
+Bearer API key from **Settings → API Key Management** in the
+[GMI Cloud console](https://console.gmicloud.ai/user-setting/ie/api-keys). Model
+IDs use vendor prefixes (`zai-org/GLM-5.3-Flash`,
+`MiniMaxAI/MiniMax-M3.1-Flash`, `moonshotai/kimi-k3.1-pro`,
+`deepseek-ai/DeepSeek-V4-Flash`, `zai-org/GLM-5.3` and others);
+`GET https://api.gmi-serving.com/v1/models` with a key returns the list your
+key can use, and the [pricing page](https://www.gmicloud.ai/pricing) shows
+per-token prices. Usage is billed per token.
+
+In WebBrain, open **Settings → Models → LLM → GMI Cloud**, paste your API key,
+keep the default `zai-org/GLM-5.3-Flash` model (1,048,576 tokens of context),
+then click **Test Connection**. Interactive Ask streaming and tool calls work
+through the existing OpenAI-compatible path. The default model accepts images,
+so the card starts with vision on; GMI's model catalog lists
+`deepseek-ai/DeepSeek-V4-Flash` and `zai-org/GLM-5.3` without image input,
+so they automatically skip screenshots even when the card's vision switch is
+on. The initial cost estimates per million tokens are $0.075 input, $0.015
+cached input and $0.25 output for the default model; update them if you switch
+to a model with different prices.
+
+This is an **opt-in cloud provider**, not local inference. Prompts, page
+context and, when enabled, screenshots leave the browser and are sent to GMI
+Cloud (and, for third-party proprietary models such as GPT or Gemini, their
+upstream provider). See the
+[privacy policy](https://www.gmicloud.ai/privacy-policy).
+
+#### Private and Uncensored providers
+
+WebBrain classifies providers by primary topology (`local`, `cloud`, `router`)
+plus **Private** and **Uncensored** capability traits in Settings → Models → LLM:
+
+- **Private** covers pure on-device local runtimes (`llamacpp`, `ollama`, `ods`,
+  `lmstudio`, `osaurus`, `jan`, `rapidmlx`, `vllm`, `sglang`, `localai`,
+  `gpt4all`, `unsloth`, `webgpu`, `strata`) as well as hardware-attested TEE,
+  encrypted proxy, and explicit zero-data-retention / no-logs endpoints
+  (`privatemode-ai`, `maple`, `nearai`, `venice`, `phala`, `redpill`, `dagon`,
+  `lebrel`, `unrestricted-sh`, `lutheos`, `lyber`, `silkcompute`,
+  `experientiallabs`, `heabsy`, `morse`, `nodecode`, `notholy`, `bf16`).
+- **Uncensored** covers abliterated / low-refusal providers and gateways,
+  including existing cards (`abliteration`, `nano-gpt`, `nearai`, `venice`) and
+  the dedicated additions below:
+  - **OpenUncensored** (`https://api.openuncensored.com/v1`, `deepseek-v4.1-flash-1017-uncensored`), **UncensoredLLM.ai** (`https://api.uncensoredllm.ai/v1`), **Unrestrictable** (`https://api.unrestrictable.ai/v1`), **Unlid** (`https://api.unlid.ai/v1`), **MartLLM** (`https://api.martllm.com/v1`), **RouterHub** (`https://api.routerhub.ai/v1`), **UncensoredAI** (`https://uncensoredai.click/v1`), **Heabsy** (`https://api.heabsy.com/v1`), **RedPill** (`https://api.redpill.ai/v1`), **Dagon Inference** (`https://inference.dagon.so/v1`), **Refuseless** (`https://api.refuseless.com/v1`), **UncensoredLabs** (`https://uncensoredlabs.dev/v1`), **Phala Private Inference** (`https://inference.phala.com/v1`), **Bitcoin.com AI** (`https://ai.bitcoin.com/api/v1`), **unrestricted.sh** (`https://api.unrestricted.sh/v1`), **Silk Compute** (`https://api.silkcompute.com/v1`), **Lutheos** (`https://lutheos.com/v1`), **Experiential Labs** (`https://api.experientiallabs.ai/v1`), **Lyber** (`https://api.lyber.ai/v1`), **Lebrel** (`https://attested.lebrel.ai/v1`), [**Nodecode**](https://nodecode.ai/docs/cyber) (`https://api.nodecode.ai/v1`, `nodecode-cyber-v1`; memory-only [zero data retention](https://nodecode.ai/zero-data-retention)), [**NotHoly**](https://docs.notholy.com) (`https://api.notholy.com/v1`, `notholy-wisp`; the API keeps request metadata only, not prompts or responses), [**bf16.ai**](https://bf16.ai/docs) (`https://api.bf16.ai/v1`, `deepseek/deepseek-v4.1-flash-uncensored`; memory-only processing with zero prompt/completion storage, keeping non-content operational telemetry only), and **Morse** (`https://inference.trymorse.ai/v1`, `deepseek-ai/deepseek-v4.1-flash-uncensored`; zero data retention on every model).
+  - Multi-model gateways (`experientiallabs`, `heabsy`, `routerhub`, `nano-gpt`, `venice`, `nearai`) may ship with a standard default model; select an uncensored / abliterated model ID in the card's model picker when needed.
+- **Unquant AI** (`https://api.unquant-ai.com/v1`) is also included as an opt-in
+  private-access developer `cloud` endpoint (not tagged `uncensored`).
+
+All of these cards start disabled, use the OpenAI-compatible Chat Completions
+contract with Bearer API keys, and send prompts, page context, and (when
+enabled) screenshots to the selected service rather than running locally.
 
 ### Ask response streaming
 
@@ -699,8 +1228,8 @@ duplicate request.
 ### Local Providers
 
 On Chromium, **WebGPU (In-browser)** is an endpoint-free local provider.
-The Providers page and Apocalypse Mode offer the same four presets, in this
-order, and the Providers page also accepts a custom Hugging Face repository:
+Its card in Settings → Models → LLM and Apocalypse Mode offer the same four
+presets, in this order, and the card also accepts a custom Hugging Face repository:
 
 | Model | Download | Images | Browser context |
 | --- | --- | --- | --- |
@@ -711,7 +1240,7 @@ order, and the Providers page also accepts a custom Hugging Face repository:
 
 These presets ship but are hidden from the pickers for now
 (`WEBGPU_HIDDEN_MODEL_IDS` in `src/chrome/src/providers/webgpu.js`). A saved
-selection still loads: the Providers page shows it as a custom model, and Apocalypse Mode
+selection still loads: the WebGPU card shows it as a custom model, and Apocalypse Mode
 switches to an offered preset.
 
 | Model | Download | Images | Browser context |
@@ -834,7 +1363,7 @@ Tiny v5, budget roughly 4 GB of GPU headroom (about 2.2 GB of weights plus
 about 12 KB of KV cache per token, and the recurrent state of its 18
 linear-attention layers); for Compass Tiny v2.1, about 1.87 GB of weights plus KV cache that
 grows with context length. On constrained GPUs,
-lower the context window on the WebGPU card on the Providers page (16384 is
+lower the context window on the WebGPU card in Settings → Models → LLM (16384 is
 a safe fallback) and retry with a short prompt. Each repository is cached
 separately in Chrome.
 After downloading a preset in Apocalypse Mode, the WebGPU card on the
@@ -858,6 +1387,7 @@ require their configured client keys:
 - **LM Studio**: `http://localhost:1234/v1` — LM Studio's local inference server
 - **Osaurus**: `http://127.0.0.1:1337/v1` — `osaurus serve --port 1337` on macOS
 - **Jan**: `http://localhost:1337/v1` — Jan's local OpenAI-compatible API server
+- **Rapid-MLX**: `http://127.0.0.1:8000/v1` — local inference on Apple Silicon Macs
 - **vLLM**: `http://localhost:8000/v1` — vLLM's OpenAI-compatible server
 - **SGLang**: `http://localhost:30000/v1` — SGLang's OpenAI-compatible server
 - **LocalAI**: `http://localhost:8080/v1` — LocalAI's OpenAI-compatible server
@@ -873,7 +1403,7 @@ require their configured client keys:
 
 #### ODS
 
-Open **Providers → LLM → ODS (Local)**, set the server URL to the local
+Open **Settings → Models → LLM → ODS (Local)**, set the server URL to the local
 inference port in ODS's `.env`, click **Load Models**, select the running model,
 and click **Test Connection**. ODS exposes OpenAI-compatible `/v1/models` and
 `/v1/chat/completions`; WebBrain reads `/props` for the live context window and
@@ -882,9 +1412,36 @@ you configured ODS to require one. When ODS switches models, select the new
 model in WebBrain unless your ODS installation exposes a stable alias. See the
 [ODS quickstart](https://github.com/Osmantic/ODS/blob/main/ods/QUICKSTART.md).
 
+#### Rapid-MLX
+
+[Rapid-MLX](https://rapidmlx.com) runs local models on Apple Silicon Macs.
+Install with `pip install rapid-mlx`, then start a model with WebBrain's
+Chrome Web Store origin explicitly allowed:
+
+```bash
+rapid-mlx serve qwen3.5-4b-4bit --cors-origins chrome-extension://ljhijonmfahplgbbacgcfnaihbjljhhb
+```
+
+Rapid-MLX rejects foreign `Origin` headers unless allowed. For an unpacked
+Chrome build, replace the ID with the one shown in `chrome://extensions`.
+For Firefox, use `--cors-origins moz-extension://<uuid>` with the extension's
+UUID from `about:debugging#/runtime/this-firefox`.
+
+Open **Settings → Models → LLM → Rapid-MLX (Local)**. Keep the server URL
+`http://127.0.0.1:8000/v1`, leave the API key blank, click **Load Models**,
+select an ID returned by `/v1/models`, save, and click **Test Connection**.
+Chat and interactive Ask streaming use `/v1/chat/completions`. If you started
+Rapid-MLX with `--api-key`, enter that key in **Advanced → API key**.
+Enable vision only for a model and server configuration that support it.
+
+Rapid-MLX shares its default port with other engines. Choose a different port
+with `--port` and update the server URL when needed. WebBrain does not identify
+unknown port-8000 servers as Rapid-MLX during automatic onboarding; configure
+its settings card explicitly.
+
 #### Osaurus
 
-Start the Osaurus server on your Mac, then open **Providers → LLM →
+Start the Osaurus server on your Mac, then open **Settings → Models → LLM →
 Osaurus (Local)**. Keep `http://127.0.0.1:1337/v1` as the server URL, click
 **Load Models**, select a model, and click **Test Connection**. A model ID is
 required; discovery uses Osaurus's OpenAI-compatible `/v1/models` endpoint.
@@ -907,7 +1464,7 @@ then start Studio and load a chat model. In Studio, open the avatar menu,
 choose **Settings → API Access**, and create an API key. Keys currently use the
 `sk-unsloth-` prefix; keep the full value private.
 
-In WebBrain, open **Providers → LLM → Unsloth Studio (Local)**. Enter the
+In WebBrain, open **Settings → Models → LLM → Unsloth Studio (Local)**. Enter the
 Studio API address as `http://127.0.0.1:8888/v1`, replacing `8888` when the
 running Studio instance shows a different port. Enter the generated API key,
 click **Load Models**, select the loaded model, then click **Test Connection**.
@@ -920,13 +1477,13 @@ vision checkbox only when the model loaded in Studio accepts image input.
 
 #### WebBrain Companion
 
-Download the separate desktop app: [Windows installer](https://github.com/webbrain-one/webbrain/releases/download/systray-v0.1.2/WebBrain-Companion-0.1.2-windows-setup.exe),
-[macOS universal app](https://github.com/webbrain-one/webbrain/releases/download/systray-v0.1.2/WebBrain-Companion-0.1.2-macos-universal.zip),
-[Linux x64](https://github.com/webbrain-one/webbrain/releases/download/systray-v0.1.2/WebBrain-Companion-0.1.2-linux-x64.tar.gz),
-or [Linux Arm64](https://github.com/webbrain-one/webbrain/releases/download/systray-v0.1.2/WebBrain-Companion-0.1.2-linux-arm64.tar.gz).
-Its [source and full setup guide](../webbrain-systray/README.md)
+Download the separate desktop app: [Windows installer](https://github.com/webbrain-one/webbrain/releases/download/systray-v0.2.1/WebBrain-Companion-0.2.1-windows-setup.exe),
+[macOS universal app](https://github.com/webbrain-one/webbrain/releases/download/systray-v0.2.1/WebBrain-Companion-0.2.1-macos-universal.zip),
+[Linux x64](https://github.com/webbrain-one/webbrain/releases/download/systray-v0.2.1/WebBrain-Companion-0.2.1-linux-x64.tar.gz),
+or [Linux Arm64](https://github.com/webbrain-one/webbrain/releases/download/systray-v0.2.1/WebBrain-Companion-0.2.1-linux-arm64.tar.gz).
+Its [source and full setup guide](../apps/webbrain-systray/README.md)
 describe supported accounts, the optional Bonsai local model, and the
-platform-specific install steps. In **Providers → LLM → WebBrain Companion**,
+platform-specific install steps. In **Settings → Models → LLM → WebBrain Companion**,
 leave the default `http://127.0.0.1:8327/v1` URL unless the app shows another
 port. Click **Load Models**, select an available model, **Save**, and **Test
 Connection** before activating it. The browser extension on the same computer
@@ -976,7 +1533,7 @@ Ollama, llama.cpp, ODS, LM Studio, and LocalAI default to `visionMode: auto`. We
 the selected server for model capability metadata before enrichment and sends
 screenshots only when the response explicitly reports image input. A failed or
 malformed metadata request is text-only for that turn and is retried later;
-The Providers page can override Auto with Force on or Off. For providers whose Model
+The provider's card in Settings → Models → LLM can override Auto with Force on or Off. For providers whose Model
 field may be blank, WebBrain coalesces concurrent checks but rechecks once per
 user turn, so changing the model loaded by the server cannot reuse a stale
 answer. Other local providers retain
@@ -1028,7 +1585,7 @@ Provider tier and conversation mode are separate knobs:
 - **Tier** (`compact | mid | full`) is a provider setting. It controls which Act-system prompt and normal browser-agent tool subset the model receives.
 - **Mode** (`ask | act | dev`) is selected by the user per conversation/message. It controls whether the request is read-only, normal browser action, or developer/page-inspection work.
 
-`provider.promptTier` resolves the active tier. Cloud providers are forced to Full. Local providers default to Mid. OpenRouter/router providers default to Full unless explicitly changed. Existing configs that still set the legacy `useCompactPrompt` boolean map to Compact.
+`provider.promptTier` resolves the active tier (`providers/prompt-tier.js`, also read by the settings page's tier menu and Lean mode). Cloud providers are forced to Full. Local providers default to Mid. OpenRouter/router providers default to Full unless explicitly changed. Existing configs that still set the legacy `useCompactPrompt` boolean map to Compact. The two local relays to the cloud, WebBrain Companion and the Local OpenAI-compatible Proxy, default to Full: they serve cloud subscription models, not a model on this computer. Their stored tier counts only once the user picked it in the tier menu (`promptTierChosen`), because the settings page used to save the menu's Mid with every local provider.
 
 | Tier      | Intended model class                 | Normal tool surface                                                                                                                                                                    |
 | --------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1114,7 +1671,7 @@ await pm.setActive("openai"); // Switch active provider
 await pm.updateProvider("openai", { model: "gpt-5" }); // Update config
 await pm.duplicateProvider("openai"); // Create openai__duplicate
 await pm.removeDuplicateProvider("openai__duplicate"); // Remove it
-pm.getAll(); // All provider configs (for the Providers page)
+pm.getAll(); // All provider configs (for Settings → Models → LLM)
 await pm.testProvider("openai"); // Test connection
 ```
 
@@ -1125,11 +1682,11 @@ state and is separate from `activeProvider`, which is the provider currently
 configured. Connection tests report reachability but do not control the Active
 flag.
 
-The Providers page can rename configurable providers using **Provider title**
+Settings → Models → LLM can rename configurable providers using **Provider title**
 and Save. The persisted `label` appears there and in the chat provider picker without
 changing the provider's ID, implementation, or model.
 
-The Providers page can create any number of independent duplicates of each configurable
+Settings → Models → LLM can create any number of independent duplicates of each configurable
 endpoint provider, including from a saved duplicate. The first duplicate keeps
 the existing ID `<source>__duplicate`; subsequent instances use
 `<source>__duplicate_2`, `<source>__duplicate_3`, and so on. Each stores a
@@ -1147,7 +1704,7 @@ Duplicate affordance disabled with an explanatory tooltip.
 
 ### Provider Search
 
-The search on the Providers page's LLM tab indexes provider IDs, labels, type/category, model,
+The search in Settings → Models → LLM indexes provider IDs, labels, type/category, model,
 base URL, field labels/placeholders, suggestions, and compatibility options.
 Matching cards are ordered by exact provider name/ID, then name/ID prefix, then
 name/ID substring, then field-only matches. Original provider order breaks
@@ -1199,7 +1756,7 @@ const vision = await providerManager.getVisionProvider();
 // active-provider vision and the explicitly enabled, ready local fallback.
 ```
 
-On Chromium, **Providers -> Vision** also offers an
+On Chromium, **Settings → Models → Vision** also offers an
 in-browser vision model, chosen from **Auto** (default), **Compass VLD**
 (labelled "Compass VLD v6 2B · 2.4 GB"), **Ternary Bonsai 2 2B Vision**,
 **WebBrain VL 2 450M** or **Off**. The choice is stored in the
@@ -1237,10 +1794,10 @@ Firefox, whose build has no MV3 offscreen document and no local option.
 Neither local model is in the general provider catalog as a vision sidecar or
 ever receives agent tools or planning turns. No choice, Apocalypse Mode or
 screenshot operation starts a download. Downloads run in Chrome's offscreen
-extension worker, so the user may switch tabs or close the Providers page while they
+extension worker, so the user may switch tabs or close Settings while they
 continue, but must keep Chrome running. Screenshots stay on-device and only the
-generated description is passed to the active provider. Only the Providers
-page and Apocalypse Mode may change the choice (`set_webgpu_vision_choice`).
+generated description is passed to the active provider. Only Settings
+(`settings.html`) and Apocalypse Mode may change the choice (`set_webgpu_vision_choice`).
 
 Screenshot routing is deterministic: an explicit dedicated vision endpoint,
 then a vision-capable active provider receiving raw pixels, then the in-browser

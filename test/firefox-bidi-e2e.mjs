@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { BidiSession } from '../firefox-companion/session.mjs';
-import { nativeReplyMessages } from '../firefox-companion/native-messages.mjs';
+import { BidiSession } from '../src/firefox-companion/session.mjs';
+import { nativeReplyMessages } from '../src/firefox-companion/native-messages.mjs';
+import { firefoxBinary } from './firefox-binary.mjs';
 const temporaryRoot = await realpath(tmpdir());
 const profilePrefix = 'webbrain-firefox-test-';
 const profile = await mkdtemp(join(temporaryRoot, profilePrefix));
@@ -37,6 +38,34 @@ const server = createServer(async (_req, res) => {
     } catch (error) { res.end(JSON.stringify([{ id: message.id, error: error.message }])); }
     return;
   }
+  if (_req.url === '/messages/') {
+    res.setHeader('Content-Type', 'text/html');
+    res.end(`<!doctype html><main style="height:90vh;display:flex;flex-direction:column;justify-content:space-between">
+      <header><h1>Different recipient</h1></header><footer>
+      <div id="draft" role="textbox" contenteditable="true" aria-label="Message">Test message</div>
+      <button id="send" aria-label="Send">Send</button></footer></main>
+      <script>const actions = [];
+        const record = action => { actions.push(action); document.documentElement.dataset.actions = JSON.stringify(actions); };
+        draft.focus();
+        send.onclick = () => { record('Send'); draft.focus(); };
+        draft.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); record('Enter'); } };
+      </script>`);
+    return;
+  }
+  if (_req.url === '/scroll-chat') {
+    res.setHeader('Content-Type', 'text/html');
+    res.end(`<!doctype html><body style="margin:0">
+      <header style="height:40px">Chat</header>
+      <main style="overflow:auto;height:calc(100vh - 88px);margin:0 20px">
+        <div style="height:48px;background:rgb(21,71,111)">First message</div>
+        <div style="height:200vh"></div>
+        <input value="private fixture" style="display:block;box-sizing:border-box;height:32px">
+        <div style="height:48px;background:rgb(151,91,31)">Last message</div>
+      </main>
+      <footer style="height:48px;background:rgb(11,121,61)">Composer</footer>
+      <script>document.querySelector('main').scrollTop = 128;</script>`);
+    return;
+  }
   res.setHeader('Content-Type', 'text/html');
   res.end(`<button id="click">Click</button><input id="text"><input id="file" type="file"><script>
     window.events=[]; document.addEventListener('click',e=>events.push(['click',e.isTrusted]));
@@ -46,19 +75,26 @@ const server = createServer(async (_req, res) => {
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const url = `http://127.0.0.1:${server.address().port}/`;
-const firefox = spawn(process.env.FIREFOX_BINARY || (process.platform === 'darwin' ? '/Applications/Firefox.app/Contents/MacOS/firefox' : 'firefox'), ['--headless', '--remote-allow-system-access', '--no-remote', '--profile', profile, '--remote-debugging-port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] });
+const firefoxBuild = await firefoxBinary();
+const firefox = spawn(firefoxBuild.binary, ['--headless', '--remote-allow-system-access', '--no-remote', '--profile', profile, '--remote-debugging-port', '0'], {
+  env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
+});
 let session;
 try {
   const port = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Firefox did not start BiDi')), 20000);
     let output = '';
     firefox.stderr.on('data', data => { output += data; const match = output.match(/WebDriver BiDi listening on ws:\/\/127\.0\.0\.1:(\d+)/); if (match) { clearTimeout(timer); resolve(Number(match[1])); } });
-    firefox.on('error', reject);
+    firefox.on('error', error => { clearTimeout(timer); reject(error); });
   });
   session = new BidiSession();
   await session.connect(port);
   await session.send('webExtension.install', { extensionData: { type: 'path', path: fileURLToPath(new URL('../src/firefox/', import.meta.url)) } });
-  const { context } = await session.send('browsingContext.create', { type: 'tab' });
+  const { context } = await session.send('browsingContext.create', { type: 'tab' }).catch(error => {
+    // This suite opens tabs over BiDi, which Playwright's Firefox build does not support.
+    if (firefoxBuild.source !== 'playwright') throw error;
+    throw new Error(`${error.message}. Playwright's Firefox cannot open a tab over WebDriver BiDi; set FIREFOX_BINARY to a Firefox release to run this suite.`);
+  });
   await session.send('browsingContext.navigate', { context, url, wait: 'complete' });
   const evaluate = async expression => (await session.send('script.evaluate', { target: { context }, expression, awaitPromise: true })).result;
   const mark = async selector => {
@@ -97,6 +133,60 @@ try {
     if (result.type === 'exception') throw new Error(result.exceptionDetails.text.replace(/data:image[^\s)]+/g, '[image omitted]').slice(0, 600));
     return result.result;
   };
+  // Run the installed extension's actual recipient check and input transport
+  // against the same local message page before and after using Settings.
+  const messageUrl = url + 'messages/';
+  const chatTab = (await extensionEval(`browser.tabs.create({url:${JSON.stringify(messageUrl)}}).then(tab => tab.id)`)).value;
+  const prefs = await session.send('browsingContext.create', { type: 'tab' });
+  await session.send('browsingContext.navigate', { context: prefs.context, url: extensionOrigin + '/src/ui/settings.html', wait: 'complete' });
+  const checkPreference = async enabled => {
+    const event = await session.send('script.callFunction', { target: { context: prefs.context }, awaitPromise: true,
+      arguments: [{ type: 'boolean', value: enabled }], functionDeclaration: (async value => {
+        document.querySelector('[data-tab="advanced"]').click();
+        const input = document.getElementById('toggle-enforce-action-guards');
+        if (input.checked !== value) input.click();
+        for (let i = 0; i < 50; i++) {
+          const stored = await browser.storage.local.get('enforceActionGuards');
+          if ((stored.enforceActionGuards !== false) === value) return input.checked;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        throw new Error('Settings did not persist the preference');
+      }).toString() });
+    assert.equal(event.result?.value, enabled);
+  };
+  const exerciseSend = async (tab, messageUrl) => {
+    const { Agent } = await import(browser.runtime.getURL('src/agent/agent.js'));
+    const agent = new Agent({ getActive: () => null });
+    agent.enforceActionGuards = (await browser.storage.local.get('enforceActionGuards')).enforceActionGuards !== false;
+    agent._beginLeanRun(tab, 'act');
+    agent._planExecutionGuards.set(tab, { requiresSubmission: true, requiresStateChange: true,
+      messaging: { target_kind: 'named', recipients: ['Requested recipient'] } });
+    await browser.tabs.update(tab, { active: true });
+    await browser.tabs.executeScript(tab, { code: "document.getElementById('draft').focus()" });
+    const outcomes = [];
+    for (const [tool, args] of [['click', { selector: '#send' }], ['press_keys', { key: 'Enter' }]]) {
+      const context = {};
+      const blocked = await agent._messageRecipientGuardBlock(tab, tool, args, messageUrl, context);
+      if (blocked) outcomes.push(blocked.messageRecipientGuard === true && blocked.noDispatch === true ? 'guarded' : blocked.error);
+      else {
+        const result = await agent.executeTool(tab, tool, args, null, context);
+        outcomes.push(result.success === true ? 'dispatched' : result.error);
+      }
+    }
+    const [actions] = await browser.tabs.executeScript(tab, { code: "document.documentElement.dataset.actions || '[]'" });
+    return JSON.stringify({ outcomes, actions: JSON.parse(actions) });
+  };
+  const actualActions = [];
+  for (const enabled of [true, false, true]) {
+    await checkPreference(enabled);
+    const result = JSON.parse((await extensionEval(`(${exerciseSend})(${chatTab},${JSON.stringify(messageUrl)})`)).value);
+    assert.deepEqual(result.outcomes, enabled ? ['guarded', 'guarded'] : ['dispatched', 'dispatched']);
+    if (!enabled) actualActions.push('Send', 'Enter');
+    assert.deepEqual(result.actions, actualActions);
+  }
+  await extensionEval(`browser.tabs.remove(${chatTab})`);
+  await session.send('browsingContext.close', { context: prefs.context });
+  console.log('PASS: Firefox Advanced action guards blocked Send and Enter, allowed both when off, and blocked both again when re-enabled.');
   const tabId = (await extensionEval(`browser.tabs.query({}).then(tabs => tabs.find(tab => tab.url === ${JSON.stringify(url)}).id)`)).value;
   await evaluate(`document.body.insertAdjacentHTML('beforeend','<canvas id="point-canvas" style="position:fixed;left:10px;top:200px;width:300px;height:60px"></canvas>'); document.querySelector('#point-canvas').onclick=e=>window.clickedPoint={x:e.clientX,y:e.clientY,trusted:e.isTrusted};`);
   const pointToken = crypto.randomUUID();
@@ -144,18 +234,21 @@ try {
     ctx.putImageData(pixels,0,0); document.body.append(canvas);
     document.body.insertAdjacentHTML('beforeend','<input id="capture-private" value="private fixture value" style="position:absolute;top:2750px;left:20px;width:200px"><div id="capture-footer" style="position:absolute;top:2900px;left:20px;width:200px;height:50px;background:rgb(17,119,51)">FULL PAGE FOOTER</div>');
   })()`);
+  const paneUrl = url + 'scroll-chat';
+  const paneTab = await session.send('browsingContext.create', { type: 'tab' });
+  await session.send('browsingContext.navigate', { context: paneTab.context, url: paneUrl, wait: 'complete' });
   const fullPage = JSON.parse((await extensionEval(`(async () => {
     const {firefoxBidi} = await import(${JSON.stringify(extensionOrigin + '/src/bidi/client.js')});
     const {Agent} = await import(${JSON.stringify(extensionOrigin + '/src/agent/agent.js')});
     let transferredChunks=0;
-    firefoxBidi.apiOverride = { tabs:browser.tabs, storage:browser.storage, runtime:{ connectNative() {
+    firefoxBidi.apiOverride = { tabs:browser.tabs, scripting:browser.scripting, storage:browser.storage, runtime:{ connectNative() {
       let receive;
       return { onMessage:{addListener(fn){receive=fn}}, onDisconnect:{addListener(){}}, disconnect(){},
         postMessage(message) { fetch(${JSON.stringify(url + 'native-capture')},{method:'POST',body:JSON.stringify(message)}).then(r=>r.json()).then(messages=>{transferredChunks+=messages.filter(m=>typeof m.chunk==='string').length;messages.forEach(receive)}); }
       };
     }}};
     await browser.storage.local.set({firefoxBidiEnabled:true});
-    const agent=Object.create(Agent.prototype); agent.screenshotRedaction=true;
+    const agent=new Agent({getActive:()=>null}); agent.screenshotRedaction=true;
     const capture=await agent.captureFullPageScreenshotForUser(${tabId});
     if(!capture.ok) throw new Error(capture.error);
     const image=await createImageBitmap(await (await fetch(capture.dataUrl)).blob());
@@ -169,7 +262,18 @@ try {
     if(download.state!=='complete')throw new Error('Screenshot download did not complete');
     await browser.downloads.removeFile(downloadId); await browser.downloads.erase({id:downloadId});
     const result={...capture,width:image.width,height:image.height,footerPixel,transferredChunks,redacted:redacted!==capture.dataUrl,saved:download.filename.endsWith('webbrain-bidi-test.png')};
-    image.close(); firefoxBidi.disconnect(); firefoxBidi.apiOverride=undefined;
+    image.close();
+    const tab = (await browser.tabs.query({})).find(item => item.url === ${JSON.stringify(paneUrl)});
+    const pane = await agent.captureFullPageScreenshotForUser(tab.id);
+    if (!pane.ok) throw new Error(pane.error);
+    const bitmap = await createImageBitmap(await (await fetch(pane.dataUrl)).blob());
+    const pixels = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+    pixels.drawImage(bitmap, 0, 0);
+    const sample = y => [...pixels.getImageData(Math.floor(bitmap.width / 2), Math.round(y * bitmap.height / pane.captureBounds.height), 1, 1).data];
+    result.pane = { bounds: pane.captureBounds, snapshot: pane.redactionSnapshot, height: bitmap.height,
+      first: sample(64), last: sample(pane.captureBounds.height - 72), composer: sample(pane.captureBounds.height - 24) };
+    bitmap.close();
+    firefoxBidi.disconnect(); firefoxBidi.apiOverride=undefined;
     await browser.storage.local.set({firefoxBidiEnabled:false});
     return JSON.stringify(result);
   })()`)).value);
@@ -185,6 +289,24 @@ try {
   assert.equal(session.runs.has(runId), true, 'standalone capture preserves active automation');
   console.log(`PASS: full-page PNG ${fullPage.width}x${fullPage.height}, ${fullPage.transferredChunks} native chunks, footer pixels, below-fold privacy and local save`);
   await writeFile(join(artifacts, 'webbrain3-firefox-full-page.png'), Buffer.from(fullPage.dataUrl.split(',')[1], 'base64'));
+  const pane = fullPage.pane;
+  const paneState = JSON.parse((await session.send('script.evaluate', { target: { context: paneTab.context },
+    expression: `JSON.stringify({ width: innerWidth, dpr: devicePixelRatio,
+      top: document.querySelector('main').scrollTop, messagesHeight: document.querySelector('main').scrollHeight })`,
+    awaitPromise: true })).result.value);
+  const height = 40 + paneState.messagesHeight + 48;
+  assert.equal(paneState.top, 128, 'the original chat scroll position is restored');
+  assert.deepEqual(pane.bounds, { x: 0, y: 0, width: paneState.width, height });
+  assert.ok(Math.abs(pane.height - height * paneState.dpr) <= 2, 'stitched PNG height matches the CSS bounds at native scale');
+  assert.deepEqual(pane.first, [21,71,111,255]);
+  assert.deepEqual(pane.last, [151,91,31,255]);
+  assert.deepEqual(pane.composer, [11,121,61,255]);
+  assert.deepEqual(pane.snapshot.viewport, { width: paneState.width, height });
+  const fieldCenter = height - 48 - 48 - 16;
+  assert.ok(pane.snapshot.regions.some(({ rect }) => rect.y <= fieldCenter && rect.y + rect.h >= fieldCenter),
+    'the below-fold private input maps to its position in the stitched image');
+  await session.send('browsingContext.close', { context: paneTab.context });
+  console.log('PASS: Firefox overflow chat, first and last messages, composer, scroll restoration and privacy coordinates');
   await evaluate(`document.querySelector('#capture-noise').remove();document.querySelector('#capture-private').remove();document.querySelector('#capture-footer').remove();`);
   await evaluate(`document.activeElement.blur()`);
   assert.equal((await session.perform(runId, 'key', { ...await mark('body'), key: 'Escape' })).success, true);

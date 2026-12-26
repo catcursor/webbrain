@@ -1,12 +1,12 @@
 # WebBrain Firefox Extension — Architecture
 
-> Version 46.0.0 · Manifest V2 · Background Page
+> Version 57.0.10 · Manifest V2 · Background Page
 
 ## How Firefox Differs from Chrome
 
 Firefox uses Manifest V2 (background page, not service worker) and has **no access to the Chrome DevTools Protocol (CDP)**. Starting with v3.6.x, the Firefox build has been brought to functional parity with Chrome for the accessibility-tree (AX) subsystem — the same tree builder, the same four AX tools (`get_accessibility_tree`, `click_ax`, `type_ax`, `set_field`), and the same ref_id registry. What Firefox still lacks:
 
-- **Optional trusted events** — standard mode uses synthetic events. The experimental [BiDi companion](../../firefox-companion/README.md) adds trusted click, hover, text, supported keys, file-input attachment, and native JavaScript-dialog handling. It requires a local helper and Firefox remote automation; other tools retain their existing implementations. This is a Firefox-specific transport, not a Chrome CDP adapter.
+- **Optional trusted events** — standard mode uses synthetic events. The experimental [BiDi companion](../firefox-companion/README.md) adds trusted click, hover, text, supported keys, file-input attachment, and native JavaScript-dialog handling. It requires a local helper and Firefox remote automation; other tools retain their existing implementations. This is a Firefox-specific transport, not a Chrome CDP adapter.
 - **No pixel-perfect / full-page screenshots** — uses `browser.tabs.captureTab()` instead of CDP `Page.captureScreenshot`; it can capture the run tab while that tab is inactive. Firefox has exposed `tabs.captureTab()` since Firefox 59, before WebBrain's current minimum, and the manifest declares the required `<all_urls>` permission.
 - **No shadow DOM piercing** — content script can read open shadow roots via `element.shadowRoot`, but cannot pierce closed roots.
 - **Cloud Bridge lives in the background page** — with no offscreen document, `src/cloud-bridge.js` holds the outbound WebSocket and hands `cloud_*` commands straight to `handleMessage`; `src/cloud-runs.js` mirrors the Chrome controller and receives the bridge as an injected dependency. The protocol and optional browser approval are identical to Chrome ([docs/cloud-bridge-browser-approval.md](../../docs/cloud-bridge-browser-approval.md)).
@@ -66,6 +66,7 @@ src/firefox/
 │   ├── background.html             # Background page (MV2 requirement)
 │   ├── background.js               # Message router
 │   ├── run-ui-journal.js           # Detached-run replay + streamed-text snapshots
+│   ├── settings-presets.js         # General's combined switches → existing settings
 │   ├── agent/
 │   │   ├── agent.js                # Core agent loop
 │   │   ├── loop-detector.js        # Browser-free loop detection, directly unit-tested
@@ -96,11 +97,14 @@ src/firefox/
 │   └── ui/
 │       ├── sidepanel.html
 │       ├── sidepanel.js            # Chat UI, verbose mode, deep verbose
-│       ├── settings.html               # Settings: General, Budgets, Memory, Skills, CAPTCHA, Bridge, Advanced
-│       ├── providers.html              # Providers: LLM, Vision, Speech, Generative, Decision, SafeSocial
-│       ├── permissions.html            # Site permissions
-│       ├── settings.css                # Shared by the three settings pages
-│       ├── settings.js                 # One controller for all three settings pages
+│       ├── settings.html               # Settings: one page, a section per sidebar entry (as in Chrome)
+│       ├── providers.html              # Stub: forwards old links to settings.html#<section>
+│       ├── permissions.html            # Stub: forwards old links to settings.html#permissions
+│       ├── settings-redirect.js        # The stubs' forwarding script
+│       ├── settings.css
+│       ├── settings-tabs.js            # Sidebar, deep links and old #hash aliases
+│       ├── settings-presets-ui.js      # General's combined switches
+│       ├── settings.js                 # Settings controller
 │       ├── traces.html
 │       └── traces.js
 ├── skills/                         # Packaged default skills (removable after seeding)

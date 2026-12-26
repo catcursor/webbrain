@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
 import { chromium, firefox } from 'playwright';
-import { createNativeActionMarker } from '../firefox-companion/session.mjs';
+import { createNativeActionMarker } from '../src/firefox-companion/session.mjs';
 
 const RUN = 'contract-run';
 const html = `<!doctype html><style>
@@ -116,7 +116,10 @@ for (const [build, engine] of [['chrome', chromium], ['firefox', firefox]]) {
       await t.test('an unrelated typeahead render does not veto the next key and stays observable', async () => {
         const { context, page } = await fixture(browser, build);
         try {
-          const result = await typeKeys(page, page => page.evaluate(() => {
+          const result = await typeKeys(page, page => page.evaluate(async () => {
+            // Playwright can return from keyup before the input attribution
+            // timer runs. Render the unrelated suggestions in the next timer task.
+            await new Promise(resolve => setTimeout(resolve, 0));
             document.getElementById('suggest').innerHTML = '<li>Istanbul</li><li>Izmir</li>';
           }));
           assert.deepEqual(result, { typed: 'Ist', veto: '' });
@@ -308,7 +311,7 @@ for (const [build, engine] of [['chrome', chromium], ['firefox', firefox]]) {
   test(`${build}: a vision point's trusted click and hover through the companion belong to the agent`, { timeout: 60000 }, async t => {
     const browser = await engine.launch({ headless: true });
     // As the run prepares a vision point (page-feedback.js) and the companion
-    // validates and marks before trusted input (firefox-companion/session.mjs),
+    // validates and marks before trusted input (src/firefox-companion/session.mjs),
     // with the element content.js _visionBidiPrepare marks: the one
     // document.elementFromPoint gives for the point.
     const trusted = async (page, { x, y, kind = 'click', mark = null }) => {
@@ -381,17 +384,27 @@ for (const [build, engine] of [['chrome', chromium], ['firefox', firefox]]) {
         const { context, page } = await fixture(browser, build, { feedbackDelay: 40 });
         try {
           await message(page, 'page_monitor_prepare', { operationId: 'typing', tool: 'type_text', selector: '#field' });
-          await message(page, 'page_monitor_dispatch', { operationId: 'typing', kind: 'input', selector: '#field', eventTypes: ['beforeinput', 'input', 'change'] });
+          // Playwright's Firefox insertText commits a composition: trusted
+          // compositionstart and compositionend come with its beforeinput and
+          // input. They are this typing's own events, so they are declared too.
+          // (Chrome's Input.insertText fires no composition events.)
+          const eventTypes = ['beforeinput', 'input', 'change', ...(build === 'firefox' ? ['compositionstart', 'compositionend'] : [])];
+          await message(page, 'page_monitor_dispatch', { operationId: 'typing', kind: 'input', selector: '#field', eventTypes });
           await page.keyboard.insertText('hello');
           const atFinish = await page.evaluate(async () => {
-            // The page renders its reaction in a later task, inside the operation
-            // window; the tool finishes before the 150 ms debounce elapses.
-            document.getElementById('status').textContent = 'chars 5';
+            // Returning from insertText does not guarantee the browser has run
+            // the input attribution timer. Render in the next timer task.
             await new Promise(resolve => setTimeout(resolve, 0));
+            document.getElementById('status').textContent = 'chars 5';
+            await Promise.resolve(); // Let the mutation observer queue its debounce.
+            const sentBeforeFinish = feedback.some(event => event.kind === 'dom' && event.source === 'unknown');
             const response = await deliver('page_monitor_finish', { operationId: 'typing' });
-            return { response, delivered: delivered.map(event => `${event.kind}/${event.source}`) };
+            const label = event => `${event.kind}/${event.source}`;
+            return { response, sentBeforeFinish, sent: feedback.map(label), delivered: delivered.map(label) };
           });
+          assert.equal(atFinish.sentBeforeFinish, false, 'The reaction was still pending when finish began');
           assert.equal(atFinish.response?.ready, true);
+          assert.equal(atFinish.sent.some(event => event.endsWith('/user')), false, `The typing is the agent's, not the user's: ${atFinish.sent}`);
           assert.ok(atFinish.delivered.includes('dom/unknown'), `The reaction reached the background before finish replied: ${atFinish.delivered}`);
         } finally { await context.close(); }
       });

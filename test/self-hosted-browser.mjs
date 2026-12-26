@@ -37,7 +37,7 @@ try {
   await page.goto(`${extensionOrigin}/src/ui/providers.html`);
   await page.waitForSelector('input[data-provider="custom_openai"][data-key="baseUrl"]', { state: 'attached', timeout: 20000 }).catch(async error => {
     console.error('Providers DOM:', await page.locator('#providers').innerHTML());
-    console.error('Background state:', await page.evaluate(() => chrome.runtime.sendMessage({ target: 'background', action: 'get_providers' })));
+    console.error('Background state:', await page.evaluate(() => Promise.race([chrome.runtime.sendMessage({ target: 'background', action: 'get_providers' }), new Promise(resolve => setTimeout(() => resolve('background unavailable'), 3000))])));
     throw error;
   });
   assert.equal(await page.locator('.provider-card[data-provider="webbrain_cloud"]').count(), 0);

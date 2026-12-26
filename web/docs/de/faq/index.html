@@ -7,6 +7,7 @@
   <meta name="description" content="Schnelle Antworten zu Einrichtung, Modellen, Abrechnung, Sicherheit und dazu, wie WebBrain in Ihrem Browser arbeitet.">
   <link rel="canonical" href="https://webbrain.one/docs/de/faq/">
   <link rel="alternate" hreflang="en" href="https://webbrain.one/docs/faq/">
+  <link rel="alternate" hreflang="hi" href="https://webbrain.one/docs/hi/faq/">
   <link rel="alternate" hreflang="es" href="https://webbrain.one/docs/es/faq/">
   <link rel="alternate" hreflang="fr" href="https://webbrain.one/docs/fr/faq/">
   <link rel="alternate" hreflang="tr" href="https://webbrain.one/docs/tr/faq/">
@@ -21,13 +22,18 @@
   <link rel="alternate" hreflang="ms" href="https://webbrain.one/docs/ms/faq/">
   <link rel="alternate" hreflang="tl" href="https://webbrain.one/docs/tl/faq/">
   <link rel="alternate" hreflang="he" href="https://webbrain.one/docs/he/faq/">
-  <link rel="alternate" hreflang="hi" href="https://webbrain.one/docs/hi/faq/">
   <link rel="alternate" hreflang="pt" href="https://webbrain.one/docs/pt/faq/">
   <link rel="alternate" hreflang="vi" href="https://webbrain.one/docs/vi/faq/">
   <link rel="alternate" hreflang="bn" href="https://webbrain.one/docs/bn/faq/">
   <link rel="alternate" hreflang="fa" href="https://webbrain.one/docs/fa/faq/">
   <link rel="alternate" hreflang="nl" href="https://webbrain.one/docs/nl/faq/">
   <link rel="alternate" hreflang="de" href="https://webbrain.one/docs/de/faq/">
+  <link rel="alternate" hreflang="az" href="https://webbrain.one/docs/az/faq/">
+  <link rel="alternate" hreflang="el" href="https://webbrain.one/docs/el/faq/">
+  <link rel="alternate" hreflang="ku" href="https://webbrain.one/docs/ku/faq/">
+  <link rel="alternate" hreflang="bg" href="https://webbrain.one/docs/bg/faq/">
+  <link rel="alternate" hreflang="ro" href="https://webbrain.one/docs/ro/faq/">
+  <link rel="alternate" hreflang="ka" href="https://webbrain.one/docs/ka/faq/">
   <link rel="alternate" hreflang="x-default" href="https://webbrain.one/docs/faq/">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Häufig gestellte Fragen — WebBrain">
@@ -37,7 +43,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/favicon.png">
   <script>try{document.documentElement.dataset.theme=localStorage.getItem('webbrain-theme')||'dark'}catch(_){}</script>
-  <link rel="stylesheet" href="/docs/assets/docs.css?v=20261028">
+  <link rel="stylesheet" href="/docs/assets/docs.css?v=20261213">
   <!-- Site footer styles: start -->
   <style>
     .wb-footer {
@@ -69,6 +75,35 @@
     .wb-footer-copy { margin: 0; }
     .wb-footer-copy a { color: var(--wb-footer-text); font-weight: 650; text-decoration: none; }
     .wb-footer-links { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+    /* "Use cases" drop-up: a footer link that opens the list of use-case pages. */
+    .wb-footer-usecases { position: relative; }
+    .wb-footer-usecases > summary {
+      list-style: none; cursor: pointer; color: var(--wb-footer-dim); font-weight: 600;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .wb-footer-usecases > summary::-webkit-details-marker { display: none; }
+    .wb-footer-usecases > summary:hover { color: var(--wb-footer-text); }
+    .wb-footer-usecases-caret { font-size: 10px; opacity: 0.7; }
+    .wb-footer-usecases[open] .wb-footer-usecases-caret { transform: rotate(180deg); }
+    .wb-footer-usecases-list {
+      position: absolute; bottom: calc(100% + 8px); inset-inline-start: 0; z-index: 20;
+      display: grid; width: 324px; max-height: 60vh; overflow-y: auto;
+      padding: 6px; border: 1px solid var(--wb-footer-line); border-radius: 12px;
+      background: var(--wb-footer-bg, var(--bg-card, #111827)); box-shadow: 0 10px 30px rgba(0,0,0,0.28);
+    }
+    /* Pages that define neither --wb-footer-bg nor --bg-card (e.g. the light
+       Desktop chooser) still need a light drop-up behind light-mode text. */
+    :root[data-theme="light"] .wb-footer-usecases-list {
+      background: var(--wb-footer-bg, var(--bg-card, #ffffff));
+    }
+    .wb-footer .wb-footer-usecases-list a {
+      padding: 7px 10px; border-radius: 7px; color: var(--wb-footer-text); font-size: 13px;
+    }
+    .wb-footer-usecases-list a:hover { background: var(--wb-footer-line); }
+    @media (max-width: 640px) {
+      .wb-footer-usecases[open] { flex-basis: 100%; }
+      .wb-footer-usecases-list { position: static; margin-top: 8px; width: auto; }
+    }
     .wb-footer-social { display: flex; align-items: center; gap: 8px; }
     .wb-footer-links a { color: var(--wb-footer-dim); font-weight: 600; text-decoration: none; }
     .wb-footer a:hover { color: var(--wb-footer-text); text-decoration: none; }
@@ -159,7 +194,7 @@
       "name": "Kann ich WebBrain komplett offline nutzen?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Ja. Der Standardanbieter von WebBrain ist llama.cpp, das ein lokales KI-Modell auf Ihrem Computer ausführt. Keine API-Schlüssel nötig, kein Internet für die KI erforderlich, und Daten verlassen nie Ihre Maschine. Laden Sie einfach ein GGUF-Modell herunter, starten Sie llama-server und Sie haben einen vollständig privaten AI-Browser-Agent. Sie können auch Ollama mit dessen OpenAI-kompatiblem Endpoint verwenden."
+        "text": "WebBrain nutzt standardmäßig den gehosteten Dienst Compass. Für Offline-Inferenz kannst du ein lokales Modell mit llama.cpp oder Ollama einrichten. Verwende auch für aktivierte Bildanalyse- oder Entscheidungsfunktionen lokale Modelle, damit die Verarbeitung auf deinem Gerät bleibt."
       }
     },
     {
@@ -175,7 +210,7 @@
       "name": "Welche KI-Modelle unterstützt WebBrain?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "WebBrain unterstützt vier Anbieter-Typen: llama.cpp (jedes lokale GGUF-Modell), OpenAI (GPT-4o, GPT-4 usw.), Claude (Claude Opus, Sonnet, Haiku über die native API) und OpenRouter (Zugang zu 100+ Modellen verschiedener Anbieter). Jeder OpenAI-kompatible API-Endpoint funktioniert, sodass Sie auch Dienste wie Together AI, Groq, Mistral oder jeden lokalen Server mit einer OpenAI-kompatiblen Oberfläche verwenden können."
+        "text": "WebBrain unterstützt Compass, lokale Modelle über llama.cpp oder Ollama, Cloud-Anbieter wie OpenAI und Anthropic sowie Router wie OpenRouter. Du kannst auch einen eigenen OpenAI-kompatiblen Endpunkt verbinden."
       }
     },
     {
@@ -255,7 +290,7 @@
       "name": "Es stellt zu viele Fragen. Kann ich das deaktivieren?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Diese Genehmigungsanfragen dienen Ihrer Sicherheit. Selbst auf vertrauenswürdigen Seiten können böswillige Akteure LLM-Anweisungen nachahmen oder Inhalt injizieren, der den Agenten dazu bringt, in Ihrem Namen Dinge zu tun, die Sie nicht genehmigen würden. Deshalb fragt WebBrain vor folgenreichen Aktionen nach. Wenn Sie diese Aufforderungen dennoch nicht durchlaufen möchten, geben Sie /dangerously-skip-permissions in der Seitenleiste ein, oder öffnen Sie das Seitenplugin, klicken auf das Zahnradsymbol im Header, gehen zum Permissions-Tab in settings.html und schalten Ask before consequential actions aus."
+        "text": "Diese Genehmigungsanfragen dienen Ihrer Sicherheit. Selbst auf vertrauenswürdigen Seiten können böswillige Akteure LLM-Anweisungen nachahmen oder Inhalt injizieren, der den Agenten dazu bringt, in Ihrem Namen Dinge zu tun, die Sie nicht genehmigen würden. Deshalb fragt WebBrain vor folgenreichen Aktionen nach. Wenn Sie diese Aufforderungen dennoch nicht durchlaufen möchten, geben Sie /dangerously-skip-permissions in der Seitenleiste ein, oder öffnen Sie das Seitenplugin, klicken auf das Zahnradsymbol im Header, gehen zum Bereich Berechtigungen und Datenschutz in settings.html und schalten Ask before consequential actions aus."
       }
     },
     {
@@ -279,7 +314,7 @@
       "name": "Kann ich es auch in LM Studio verwenden?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Ja. WebBrains schreibgeschützte Netzwerktools — fetch_url und research_url — werden auch als eigenständiges LM Studio-Plugin auf webbrain/web-tools veröffentlicht. Installieren Sie mit lms clone webbrain/web-tools und aktivieren Sie es in jedem LM Studio-Chat — jedes toolfähige Modell kann dann diese beiden Tools aufrufen, ohne dass Sie die Browser-Erweiterung installieren. Rein Node, kein Headless-Browser. Quelle: lmstudio-plugin/."
+        "text": "Ja. WebBrains schreibgeschützte Netzwerktools — fetch_url und research_url — werden auch als eigenständiges LM Studio-Plugin auf webbrain/web-tools veröffentlicht. Installieren Sie mit lms clone webbrain/web-tools und aktivieren Sie es in jedem LM Studio-Chat — jedes toolfähige Modell kann dann diese beiden Tools aufrufen, ohne dass Sie die Browser-Erweiterung installieren. Rein Node, kein Headless-Browser. Quelle: integrations/lmstudio-plugin/."
       }
     },
     {
@@ -303,7 +338,7 @@
       "name": "Wie funktioniert die Profil-Autoausfüllung und ist sie sicher?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Die Profil-Autoausfüllung ist eine optionale Funktion unter Einstellungen → Memorie. Sie geben eine kurze Biografie ein — Name, Arbeits-E-Mail, Unternehmen und ein Wegwerf-Passwort für unkomplizierte Anmeldungen — und aktivieren sie. Wenn aktiviert, fügt WebBrain diesen Text dem System-Prompt des Agenten hinzu, damit er Anmeldeformulare ausfüllen kann, ohne jedes Mal zu fragen. Der Text wird in Klartext im lokalen Speicher Ihres Browsers gespeichert. Er wird nicht an das WebBrain-Projekt übertragen, aber er wird an jeden LLM-Anbieter, den Sie konfiguriert haben, bei jedem Durchgang als Teil des System-Prompts gesendet. Standardmäßig deaktiviert. Geben Sie hier keine Passwörter für wichtige Konten ein (Google, Apple, iCloud, Banken, Arbeits-SSO, Haupt-E-Mail). Diese Konten sollten Zwei-Faktor-Authentifizierung verwenden und sollten ohnehin nicht an einen Agenten übergeben werden. Ein Wegwerfpasswort, das Sie für Newsletter-Anmeldungen und kostenlose Testversionen wiederverwenden, ist der vorgesehene Anwendungsfall."
+        "text": "Optionale Profilangaben wie Name oder geschäftliche E-Mail helfen beim Ausfüllen von Formularen. Standardmäßig deaktiviert. Ist die Funktion aktiv, wird der Profiltext unverschlüsselt im Browser gespeichert und als Kontext an den ausgewählten Modellanbieter übermittelt, auch an den gehosteten WebBrain Compass, wenn dieser ausgewählt ist. Keine echten oder wiederverwendeten Passwörter oder andere Geheimnisse eingeben. Die optionale Cloud-Synchronisierung verschlüsselt das Profil vor dem Upload und ist von Modellanfragen getrennt."
       }
     },
     {
@@ -311,7 +346,7 @@
       "name": "Garantiert die Screenshot-Retuschiereinstellung, dass meine Privatdaten nie ein Cloud-Vision-Modell erreichen?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Nein — es reduziert die Exposition, es ist keine Garantie. Wenn aktiviert (Einstellungen → Erweitert → Screenshot-Retuschiereinstellung, standardmäßig deaktiviert), pixelt WebBrain Formularfelder und Text, der wie eine E-Mail-Adresse oder Telefonnummer aussieht, auf jedem Screenshot bevor es an ein Vision-Modell gesendet wird. Die Erkennung läuft vollständig auf Ihrem Gerät über DOM-Heuristiken; es wird nichts Zusätzliches übertragen. Es ist ein Best-Effort-Ansatz mit Fail-Open. Wenn der Erkennungsdienst nicht auf einer Seite laufen kann — beispielsweise direkt nach einer Navigation, auf PDF-Betrachtern oder auf eingeschränkten Browserseiten — wird das Screenshot trotzdem unretuschiert gesendet, anstatt Ihre Aufgabe abzubrechen. Inhalte, die die DOM-Heuristiken nicht sehen können (auf einem Canvas gezeichneter Text, PII in Bildern, ungewöhnliche Widgets), können ebenfalls durchschlüpfen. Und die Einstellung betrifft nur Screenshots: Seitentext, der an das Modell gesendet wird, wird nicht retuschiert. Für vollständige Vision-Privatsphäre verwenden Sie ein lokales Modell. Mit einem Offline-Anbieter wie llama.cpp oder Ollama verlassen Screenshots und Seitentext Ihre Maschine nie, daher gibt es nichts zu retuschieren — das ist die einzige Konfiguration, bei der Privatsphäre garantiert ist. Siehe \"Kann ich WebBrain komplett offline nutzen?\" oben. Keine Maschine, die ein visionfähiges lokales Modell betreiben kann? Ein guter Kompromiss ist ein kleines lokales Modell für Planung und Tool-Aufrufe (schnell und leicht genug für eine bescheidene CPU/GPU) gekoppelt mit einem Cloud-Anbieter für die Vision-Unteraufrufe, mit aktivierter Screenshot-Retuschiereinstellung. Sie behalten Ihr Gespräch und Seitentext auf dem Gerät, und jeder Screenshot, der zur Cloud-Vision geht, hat zuerst formularfelder und erkannte E-Mails/Telefonnummern verwischt — reduzierte Cloud-Exposition ohne Hardware für ein vollständiges lokales Vision-Modell. Konfigurieren Sie die Vision-Aufteilung unter Anbieter → Vision (siehe \"Wie hält WebBrain Compass-LLM-Rechnungen unter Kontrolle?\" oben)."
+        "text": "Nein — es reduziert die Exposition, es ist keine Garantie. Wenn aktiviert (Einstellungen → Berechtigungen und Datenschutz → Sensible Inhalte auf Screenshots verpixeln, standardmäßig deaktiviert), pixelt WebBrain Formularfelder und Text, der wie eine E-Mail-Adresse oder Telefonnummer aussieht, auf jedem Screenshot bevor es an ein Vision-Modell gesendet wird. Die Erkennung läuft vollständig auf Ihrem Gerät über DOM-Heuristiken; es wird nichts Zusätzliches übertragen. Es ist ein Best-Effort-Ansatz mit Fail-Open. Wenn der Erkennungsdienst nicht auf einer Seite laufen kann — beispielsweise direkt nach einer Navigation, auf PDF-Betrachtern oder auf eingeschränkten Browserseiten — wird das Screenshot trotzdem unretuschiert gesendet, anstatt Ihre Aufgabe abzubrechen. Inhalte, die die DOM-Heuristiken nicht sehen können (auf einem Canvas gezeichneter Text, PII in Bildern, ungewöhnliche Widgets), können ebenfalls durchschlüpfen. Und die Einstellung betrifft nur Screenshots: Seitentext, der an das Modell gesendet wird, wird nicht retuschiert. Für vollständige Vision-Privatsphäre verwenden Sie ein lokales Modell. Mit einem Offline-Anbieter wie llama.cpp oder Ollama verlassen Screenshots und Seitentext Ihre Maschine nie, daher gibt es nichts zu retuschieren — das ist die einzige Konfiguration, bei der Privatsphäre garantiert ist. Siehe \"Kann ich WebBrain komplett offline nutzen?\" oben. Keine Maschine, die ein visionfähiges lokales Modell betreiben kann? Ein guter Kompromiss ist ein kleines lokales Modell für Planung und Tool-Aufrufe (schnell und leicht genug für eine bescheidene CPU/GPU) gekoppelt mit einem Cloud-Anbieter für die Vision-Unteraufrufe, mit aktivierter Screenshot-Retuschiereinstellung. Sie behalten Ihr Gespräch und Seitentext auf dem Gerät, und jeder Screenshot, der zur Cloud-Vision geht, hat zuerst formularfelder und erkannte E-Mails/Telefonnummern verwischt — reduzierte Cloud-Exposition ohne Hardware für ein vollständiges lokales Vision-Modell. Konfigurieren Sie die Vision-Aufteilung unter Einstellungen → Modelle → Vision (siehe \"Wie hält WebBrain Compass-LLM-Rechnungen unter Kontrolle?\" oben)."
       }
     },
     {
@@ -351,7 +386,7 @@
       "name": "Wie hält WebBrain Compass-LLM-Rechnungen unter Kontrolle?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Drei unabhängige Schichten: Token-bewachte Screenshots. Bevor ein Bild Ihre Maschine verlässt, skaliert WebBrain es herunter (kurze Seite begrenzt, Seitenverhältnis beibehalten) und komprimiert es iterativ JPEG, bis es in ein pro-Durchgang Bild-Token-Budget passt. Ein 2000×1200-Screenshot, das Sie ~1.500 Eingabe-Tokens auf GPT-4o kosten würde, wird auf ~300–500 Tokens komprimiert, ohne praktische Einbußen für Seitenlese-Aufgaben. Implementiert in _fitImageDimensions mit Unit-Tests für die Budget-Berechnung. Intelligentes Kontext-Kürzen. Gesprächshistorie, Tool-Ausgaben und Inline-DOM-Dumps werden pro Durchgang begrenzt und vom ältesten zum neuesten gekürzt, wenn das Kontextfenster des aktiven Modells sich dem Maximum nähert. Sie werden nicht sehen, dass eine Sitzung lautlos von 10k auf 100k Tokens anschwillt, weil ein read_page einen romanlangen Artikel zurückgab. Dediziertes Vision-Modell. Koppeln Sie ein billiges Textmodell (z.B. GPT-4o-mini) für Planung und Tool-Aufrufe mit einem separaten visionfähigen Modell (z.B. GPT-4o) nur für Screenshots, damit Sie nicht den Multimodal-Modell-Tarif bei jedem einzelnen Durchgang bezahlen. Konfigurieren Sie unter Anbieter → Vision. Netto-Ergebnis: Lange Sitzungen mit Cloud-Anbietern bleiben vorhersehbar. Für vollständige Kontrolle verwenden Sie llama.cpp lokal — keine Kosten pro Token."
+        "text": "Drei unabhängige Schichten: Token-bewachte Screenshots. Bevor ein Bild Ihre Maschine verlässt, skaliert WebBrain es herunter (kurze Seite begrenzt, Seitenverhältnis beibehalten) und komprimiert es iterativ JPEG, bis es in ein pro-Durchgang Bild-Token-Budget passt. Ein 2000×1200-Screenshot, das Sie ~1.500 Eingabe-Tokens auf GPT-4o kosten würde, wird auf ~300–500 Tokens komprimiert, ohne praktische Einbußen für Seitenlese-Aufgaben. Implementiert in _fitImageDimensions mit Unit-Tests für die Budget-Berechnung. Intelligentes Kontext-Kürzen. Gesprächshistorie, Tool-Ausgaben und Inline-DOM-Dumps werden pro Durchgang begrenzt und vom ältesten zum neuesten gekürzt, wenn das Kontextfenster des aktiven Modells sich dem Maximum nähert. Sie werden nicht sehen, dass eine Sitzung lautlos von 10k auf 100k Tokens anschwillt, weil ein read_page einen romanlangen Artikel zurückgab. Dediziertes Vision-Modell. Koppeln Sie ein billiges Textmodell (z.B. GPT-4o-mini) für Planung und Tool-Aufrufe mit einem separaten visionfähigen Modell (z.B. GPT-4o) nur für Screenshots, damit Sie nicht den Multimodal-Modell-Tarif bei jedem einzelnen Durchgang bezahlen. Konfigurieren Sie unter Einstellungen → Modelle → Vision. Netto-Ergebnis: Lange Sitzungen mit Cloud-Anbietern bleiben vorhersehbar. Für vollständige Kontrolle verwenden Sie llama.cpp lokal — keine Kosten pro Token."
       }
     },
     {
@@ -367,6 +402,41 @@
   </script>
   <style>
     [hidden] { display: none !important; }
+    /* Theme toggle button: sun/moon swap — on toggle the outgoing glyph
+       sinks down and fades out while the incoming one rises into place. */
+    [data-theme-toggle] { position: relative; overflow: hidden; }
+    [data-theme-toggle] .icon-sun,
+    [data-theme-toggle] .icon-moon {
+      position: absolute; top: 50%; left: 50%; line-height: 1;
+      transition: transform 0.35s ease, opacity 0.35s ease;
+    }
+    [data-theme-toggle] .icon-sun { transform: translate(-50%, -50%); opacity: 1; }
+    [data-theme-toggle] .icon-moon { transform: translate(-50%, calc(-50% + 18px)); opacity: 0; }
+    :root[data-theme="light"] [data-theme-toggle] .icon-sun { transform: translate(-50%, calc(-50% + 18px)); opacity: 0; }
+    :root[data-theme="light"] [data-theme-toggle] .icon-moon { transform: translate(-50%, -50%); opacity: 1; }
+    /* Real rise and set, always left to right: the incoming glyph rises from
+       bottom-left, over the top, into the center while the outgoing one
+       leaves center, over the top, and sets at bottom-right. */
+    [data-theme-toggle] .icon-rise-in { animation: icon-rise-in 0.45s ease forwards; }
+    [data-theme-toggle] .icon-set-out { animation: icon-set-out 0.45s ease forwards; }
+    @keyframes icon-rise-in {
+      0% { transform: translate(calc(-50% - 11px), calc(-50% + 12px)); opacity: 0; }
+      45% { opacity: 1; }
+      55% { transform: translate(calc(-50% - 4px), calc(-50% - 9px)); }
+      100% { transform: translate(-50%, -50%); opacity: 1; }
+    }
+    @keyframes icon-set-out {
+      0% { transform: translate(-50%, -50%); opacity: 1; }
+      45% { opacity: 1; }
+      55% { transform: translate(calc(-50% + 4px), calc(-50% - 9px)); }
+      100% { transform: translate(calc(-50% + 11px), calc(-50% + 12px)); opacity: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      [data-theme-toggle] .icon-sun, [data-theme-toggle] .icon-moon { transition: none; }
+      [data-theme-toggle] .icon-rise-in, [data-theme-toggle] .icon-set-out { animation: none; }
+      [data-theme-toggle] .icon-moon,
+      :root[data-theme="light"] [data-theme-toggle] .icon-sun { transform: translate(-50%, -50%); }
+    }
     .visually-hidden {
       position: absolute !important;
       width: 1px;
@@ -378,7 +448,7 @@
       white-space: nowrap;
       border: 0;
     }
-    .faq-shell { grid-template-columns: 238px minmax(0, 820px); justify-content: center; }
+    .faq-shell { grid-template-columns: 224px minmax(0, 820px); justify-content: center; }
     .faq-language {
       position: relative;
       display: inline-flex;
@@ -407,39 +477,72 @@
       color: var(--faint);
       pointer-events: none;
     }
+    /* WebBrain-vs-frameworks comparison table inside the FAQ answer. */
+    .faq-compare { margin-top: 18px; }
+    .faq-compare-heading { margin: 0 0 12px; font-size: 1rem; font-weight: 700; color: var(--ink); }
+    .compare-table-wrap { overflow-x: auto; }
+    .compare-table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      overflow: hidden;
+      font-size: 13px;
+    }
+    .compare-table th,
+    .compare-table td {
+      padding: 10px 12px;
+      text-align: start;
+      border-bottom: 1px solid var(--line);
+      vertical-align: top;
+      color: var(--muted);
+    }
+    .compare-table thead th {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--faint);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      background: color-mix(in srgb, var(--panel) 70%, var(--line));
+    }
+    .compare-table thead th.highlight { color: var(--accent); }
+    .compare-table td.highlight { color: var(--ink); font-weight: 600; }
+    .compare-table tbody tr:last-child th,
+    .compare-table tbody tr:last-child td { border-bottom: 0; }
     .sidebar-link-note {
       float: inline-end;
       color: var(--faint);
       font-family: "SFMono-Regular", Consolas, monospace;
       font-size: 10px;
     }
-    .faq-hero { padding-bottom: 30px; }
+    .faq-hero { padding-bottom: 22px; }
     .faq-search {
       position: relative;
       display: block;
       max-width: 640px;
-      margin-top: 26px;
+      margin-top: 18px;
     }
     .faq-search svg {
       position: absolute;
-      inset-inline-start: 18px;
-      top: 17px;
-      width: 19px;
-      height: 19px;
+      inset-inline-start: 14px;
+      top: 13px;
+      width: 16px;
+      height: 16px;
       color: var(--signal);
       pointer-events: none;
     }
     .faq-search input {
       width: 100%;
-      height: 54px;
-      padding: 0 46px;
+      height: 44px;
+      padding: 0 42px;
       border: 1px solid var(--line-strong);
-      border-radius: 14px;
+      border-radius: 10px;
       background: linear-gradient(145deg, var(--panel), var(--panel-2));
-      box-shadow: 0 14px 44px rgba(0, 0, 0, 0.16);
+      box-shadow: 0 10px 32px rgba(0, 0, 0, 0.14);
       color: var(--ink);
       font: inherit;
-      font-size: 15px;
+      font-size: 14px;
       outline: none;
     }
     .faq-search input:focus {
@@ -449,29 +552,29 @@
     .faq-search input::placeholder { color: var(--faint); }
     .faq-search kbd {
       position: absolute;
-      inset-inline-end: 14px;
-      top: 15px;
+      inset-inline-end: 10px;
+      top: 12px;
       color: var(--faint);
       pointer-events: none;
     }
     .faq-empty {
-      margin: 34px 0;
-      padding: 18px 20px;
+      margin: 24px 0;
+      padding: 14px 16px;
       border: 1px dashed var(--line-strong);
       border-radius: var(--radius-sm);
       color: var(--muted);
       text-align: center;
     }
-    .faq-topic { padding: 38px 0 2px; scroll-margin-top: calc(var(--header-h) + 22px); }
+    .faq-topic { padding: 26px 0 2px; scroll-margin-top: calc(var(--header-h) + 16px); }
     .faq-topic + .faq-topic { border-top: 1px solid var(--line); }
     .faq-topic-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 18px;
-      margin-bottom: 14px;
+      gap: 14px;
+      margin-bottom: 10px;
     }
-    .faq-topic-header h2 { margin: 0; font-size: 25px; }
+    .faq-topic-header h2 { margin: 0; font-size: 21px; }
     .faq-topic-header > span {
       min-width: 30px;
       padding: 3px 9px;
@@ -491,9 +594,9 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 22px;
-      min-height: 66px;
-      padding: 15px 4px;
+      gap: 16px;
+      min-height: 52px;
+      padding: 11px 4px;
       color: var(--ink);
       font-weight: 720;
       line-height: 1.4;
@@ -525,18 +628,18 @@
     .faq-question[open] .faq-question-mark { border-color: var(--signal); background: var(--signal-soft); }
     .faq-question[open] .faq-question-mark::after { transform: rotate(0); }
     .faq-answer {
-      padding: 0 44px 20px 4px;
+      padding: 0 36px 14px 4px;
       color: var(--muted);
-      font-size: 15px;
+      font-size: 14px;
     }
-    [dir="rtl"] .faq-answer { padding: 0 4px 20px 44px; }
-    .faq-answer p { margin: 0 0 14px; color: var(--muted); }
+    [dir="rtl"] .faq-answer { padding: 0 4px 14px 36px; }
+    .faq-answer p { margin: 0 0 10px; color: var(--muted); }
     .faq-answer p:last-child { margin-bottom: 0; }
     .faq-answer strong { color: var(--ink); }
     .faq-answer ul, .faq-answer ol { padding-inline-start: 22px; }
     .faq-answer a { overflow-wrap: anywhere; }
     @media (max-width: 1080px) {
-      .faq-shell { grid-template-columns: 220px minmax(0, 1fr); }
+      .faq-shell { grid-template-columns: 210px minmax(0, 1fr); }
     }
     @media (max-width: 780px) {
       .faq-shell { display: block; }
@@ -549,7 +652,7 @@
       .faq-search kbd { display: none; }
       .faq-search input { padding-inline-end: 18px; }
       .faq-topic-header h2 { font-size: 22px; }
-      .faq-question summary { min-height: 62px; font-size: 15px; }
+      .faq-question summary { min-height: 52px; font-size: 14px; }
     }
   </style>
 </head>
@@ -559,16 +662,16 @@
     <div class="header-inner">
       <a class="brand" href="https://webbrain.one/de/"><img src="/logo-github.png" alt=""><span>WebBrain</span><span class="brand-docs">FAQ</span></a>
       <nav class="top-nav" aria-label="Dokumentation">
-        <a href="/docs/">Dokumentation</a>
+        <a href="/docs/de/">Dokumentation</a>
         <a href="/blog/">Blog</a>
         <a href="https://github.com/webbrain-one/webbrain">GitHub</a>
       </nav>
       <div class="header-tools">
         <label class="faq-language">
           <span class="visually-hidden">Sprache auswählen</span>
-          <select data-faq-language aria-label="Sprache auswählen"><option value="en">English</option><option value="es">Español</option><option value="fr">Français</option><option value="tr">Türkçe</option><option value="zh">中文</option><option value="ru">Русский</option><option value="uk">Українська</option><option value="ar">العربية</option><option value="ja">日本語</option><option value="ko">한국어</option><option value="id">Bahasa Indonesia</option><option value="th">ไทย</option><option value="ms">Bahasa Melayu</option><option value="tl">Filipino</option><option value="he">עברית</option><option value="hi">हिन्दी</option><option value="pt">Português</option><option value="vi">Tiếng Việt</option><option value="bn">বাংলা</option><option value="fa">فارسی</option><option value="nl">Nederlands</option><option value="de" selected>Deutsch</option></select>
+          <select data-faq-language aria-label="Sprache auswählen"><option value="en">English</option><option value="hi">हिन्दी</option><option value="es">Español</option><option value="fr">Français</option><option value="tr">Türkçe</option><option value="zh">中文</option><option value="ru">Русский</option><option value="uk">Українська</option><option value="ar">العربية</option><option value="ja">日本語</option><option value="ko">한국어</option><option value="id">Bahasa Indonesia</option><option value="th">ไทย</option><option value="ms">Bahasa Melayu</option><option value="tl">Filipino</option><option value="he">עברית</option><option value="pt">Português</option><option value="vi">Tiếng Việt</option><option value="bn">বাংলা</option><option value="fa">فارسی</option><option value="nl">Nederlands</option><option value="de" selected>Deutsch</option><option value="az">Azərbaycanca</option><option value="el">Ελληνικά</option><option value="ku">Kurdî</option><option value="bg">Български</option><option value="ro">Română</option><option value="ka">ქართული</option></select>
         </label>
-        <button class="icon-button" type="button" data-theme-toggle aria-label="Hell- / Dunkelthema umschalten">☀</button>
+        <button class="icon-button" type="button" data-theme-toggle aria-label="Hell- / Dunkelthema umschalten"><span class="icon-sun" aria-hidden="true">☀</span><span class="icon-moon" aria-hidden="true">☾</span></button>
         <button class="sidebar-toggle" type="button" data-sidebar-toggle aria-expanded="false" aria-label="Themen">☰</button>
       </div>
     </div>
@@ -583,14 +686,14 @@
       <div class="sidebar-group">
         <div class="sidebar-label">Dokumentation</div>
         <nav>
-          <a href="/docs/">Dokumentation <span class="sidebar-link-note">EN</span></a>
+          <a href="/docs/de/">Dokumentation <span class="sidebar-link-note">Deutsch</span></a>
           <a href="https://discord.gg/cgC325ssfw">WebBrain auf Discord</a>
         </nav>
       </div>
     </aside>
 
     <main class="doc-main" id="main">
-      <div class="breadcrumb"><a href="/docs/">Dokumentation</a> / FAQ</div>
+      <div class="breadcrumb"><a href="/docs/de/">Dokumentation</a> / FAQ</div>
       <section class="doc-hero faq-hero">
         <div class="eyebrow">FAQ</div>
         <h1>Häufig gestellte Fragen</h1>
@@ -615,7 +718,32 @@
       </details>
       <details class="faq-question" id="vs-frameworks" data-faq-item>
         <summary><span>Wie verhält sich WebBrain zu OpenClaw, Browser-Use und anderen AI-Agent-Frameworks?</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
-        <div class="faq-answer"><p>Es sind verschiedene Kategorien von Tools. WebBrain ist eine Browser-Erweiterung — Sie installieren sie in Chrome oder Firefox und chatten in einer Seitenleiste, ohne zu programmieren. Frameworks wie OpenClaw und Browser-Use sind Entwickler-SDKs zum Bauen automatisierter Browser-Pipelines in Python, in der Regel mit Headless-Browsern und CDP. Denken Sie so: WebBrain ist für das tägliche Browsen mit einem KI-Assistenten; Agent-Frameworks sind zum Bauen von Scraping-Bots und Testautomatisierung. Sie können beide nutzen — sie ergänzen sich.</p></div>
+        <div class="faq-answer"><p>Es sind verschiedene Kategorien von Tools. WebBrain ist eine Browser-Erweiterung — Sie installieren sie in Chrome oder Firefox und chatten in einer Seitenleiste, ohne zu programmieren. Frameworks wie OpenClaw und Browser-Use sind Entwickler-SDKs zum Bauen automatisierter Browser-Pipelines in Python, in der Regel mit Headless-Browsern und CDP. Denken Sie so: WebBrain ist für das tägliche Browsen mit einem KI-Assistenten; Agent-Frameworks sind zum Bauen von Scraping-Bots und Testautomatisierung. Sie können beide nutzen — sie ergänzen sich.</p>
+        <div class="faq-compare">
+          <h4 class="faq-compare-heading">vs. AI-Agent-Frameworks <span style="font-weight:400; font-size:13px;">(andere Kategorie)</span></h4>
+          <div class="compare-table-wrap">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th>Aspekt</th>
+                  <th class="highlight">WebBrain</th>
+                  <th>OpenClaw / Browser-Use / etc.</th>
+                </tr>
+              </thead>
+              <tbody>
+            <tr><td>Was ist es?</td><td class="highlight">Browser-Erweiterung (Endbenutzer-Tool)</td><td>Agent-Framework / SDK (Entwickler-Tool)</td></tr>
+            <tr><td>Zielgruppe</td><td class="highlight">Jeder — kein Coden nötig</td><td>Entwickler, die Automatisierung bauen</td></tr>
+            <tr><td>Installation</td><td class="highlight">Ein-Klick-Browser-Installation</td><td>Python/Docker-Setup erforderlich</td></tr>
+            <tr><td>Benutzeroberfläche</td><td class="highlight">Eingebauter Seitenleisten-Chat</td><td>Keine UI — nur Code oder API</td></tr>
+            <tr><td>Browser-Steuerung</td><td>Content-Script (leichtgewichtig)</td><td>CDP / Playwright (vollständige Kontrolle)</td></tr>
+            <tr><td>Multi-Tab-Workflows</td><td>Tab-bezogene Gespräche</td><td>Programmierbare Multi-Tab-Orchestrierung</td></tr>
+            <tr><td>Headless-Modus</td><td>Nein — läuft in Ihrem Browser</td><td>Ja — headless Automatisierung</td></tr>
+            <tr><td>Ergänzbarkeit</td><td>Eigene LLM-Anbieter hinzufügen</td><td>Vollständiges Python-SDK, eigene Tools</td></tr>
+            <tr><td>Ideal für</td><td class="highlight">Täglicher Browser-KI-Assistent</td><td>Automatisierte Scraping-/Test-Pipelines</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div></div>
       </details>
       <details class="faq-question" id="workflow-editor" data-faq-item>
         <summary><span>Kann ich einen WebBrain-Workflow bearbeiten?</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
@@ -661,7 +789,7 @@
       </details>
       <details class="faq-question" id="token-conscious" data-faq-item>
         <summary><span>Wie hält WebBrain Compass-LLM-Rechnungen unter Kontrolle?</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
-        <div class="faq-answer"><p>Drei unabhängige Schichten:</p><p><strong>Token-bewachte Screenshots.</strong> Bevor ein Bild Ihre Maschine verlässt, skaliert WebBrain es herunter (kurze Seite begrenzt, Seitenverhältnis beibehalten) und komprimiert es iterativ JPEG, bis es in ein pro-Durchgang Bild-Token-Budget passt. Ein 2000×1200-Screenshot, das Sie ~1.500 Eingabe-Tokens auf GPT-4o kosten würde, wird auf ~300–500 Tokens komprimiert, ohne praktische Einbußen für Seitenlese-Aufgaben. Implementiert in <code>_fitImageDimensions</code> mit Unit-Tests für die Budget-Berechnung.</p><p><strong>Intelligentes Kontext-Kürzen.</strong> Gesprächshistorie, Tool-Ausgaben und Inline-DOM-Dumps werden pro Durchgang begrenzt und vom ältesten zum neuesten gekürzt, wenn das Kontextfenster des aktiven Modells sich dem Maximum nähert. Sie werden nicht sehen, dass eine Sitzung lautlos von 10k auf 100k Tokens anschwillt, weil ein <code>read_page</code> einen romanlangen Artikel zurückgab.</p><p><strong>Dediziertes Vision-Modell.</strong> Koppeln Sie ein billiges Textmodell (z.B. GPT-4o-mini) für Planung und Tool-Aufrufe mit einem separaten visionfähigen Modell (z.B. GPT-4o) nur für Screenshots, damit Sie nicht den Multimodal-Modell-Tarif bei jedem einzelnen Durchgang bezahlen. Konfigurieren Sie unter <strong>Anbieter → Vision</strong>.</p><p>Netto-Ergebnis: Lange Sitzungen mit Cloud-Anbietern bleiben vorhersehbar. Für vollständige Kontrolle verwenden Sie llama.cpp lokal — keine Kosten pro Token.</p></div>
+        <div class="faq-answer"><p>Drei unabhängige Schichten:</p><p><strong>Token-bewachte Screenshots.</strong> Bevor ein Bild Ihre Maschine verlässt, skaliert WebBrain es herunter (kurze Seite begrenzt, Seitenverhältnis beibehalten) und komprimiert es iterativ JPEG, bis es in ein pro-Durchgang Bild-Token-Budget passt. Ein 2000×1200-Screenshot, das Sie ~1.500 Eingabe-Tokens auf GPT-4o kosten würde, wird auf ~300–500 Tokens komprimiert, ohne praktische Einbußen für Seitenlese-Aufgaben. Implementiert in <code>_fitImageDimensions</code> mit Unit-Tests für die Budget-Berechnung.</p><p><strong>Intelligentes Kontext-Kürzen.</strong> Gesprächshistorie, Tool-Ausgaben und Inline-DOM-Dumps werden pro Durchgang begrenzt und vom ältesten zum neuesten gekürzt, wenn das Kontextfenster des aktiven Modells sich dem Maximum nähert. Sie werden nicht sehen, dass eine Sitzung lautlos von 10k auf 100k Tokens anschwillt, weil ein <code>read_page</code> einen romanlangen Artikel zurückgab.</p><p><strong>Dediziertes Vision-Modell.</strong> Koppeln Sie ein billiges Textmodell (z.B. GPT-4o-mini) für Planung und Tool-Aufrufe mit einem separaten visionfähigen Modell (z.B. GPT-4o) nur für Screenshots, damit Sie nicht den Multimodal-Modell-Tarif bei jedem einzelnen Durchgang bezahlen. Konfigurieren Sie unter <strong>Einstellungen → Modelle → Vision</strong>.</p><p>Netto-Ergebnis: Lange Sitzungen mit Cloud-Anbietern bleiben vorhersehbar. Für vollständige Kontrolle verwenden Sie llama.cpp lokal — keine Kosten pro Token.</p></div>
       </details>
     </section>
     <section class="faq-topic" id="topic-models" data-faq-topic>
@@ -671,7 +799,7 @@
       </header>
       <details class="faq-question" id="offline" data-faq-item>
         <summary><span>Kann ich WebBrain komplett offline nutzen?</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
-        <div class="faq-answer"><p>Ja. Der Standardanbieter von WebBrain ist llama.cpp, das ein lokales KI-Modell auf Ihrem Computer ausführt. Keine API-Schlüssel nötig, kein Internet für die KI erforderlich, und Daten verlassen nie Ihre Maschine. Laden Sie einfach ein GGUF-Modell herunter, starten Sie llama-server und Sie haben einen vollständig privaten AI-Browser-Agent. Sie können auch Ollama mit dessen OpenAI-kompatiblem Endpoint verwenden.</p></div>
+        <div class="faq-answer"><p>WebBrain nutzt standardmäßig den gehosteten Dienst Compass. Für Offline-Inferenz kannst du ein lokales Modell mit llama.cpp oder Ollama einrichten. Verwende auch für aktivierte Bildanalyse- oder Entscheidungsfunktionen lokale Modelle, damit die Verarbeitung auf deinem Gerät bleibt.</p></div>
       </details>
       <details class="faq-question" id="emergency-box" data-faq-item>
         <summary><span>Was ist die Notfallbox und wie funktioniert Offline-RAG?</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
@@ -679,7 +807,7 @@
       </details>
       <details class="faq-question" id="models-supported" data-faq-item>
         <summary><span>Welche KI-Modelle unterstützt WebBrain?</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
-        <div class="faq-answer"><p>WebBrain unterstützt vier Anbieter-Typen: llama.cpp (jedes lokale GGUF-Modell), OpenAI (GPT-4o, GPT-4 usw.), Claude (Claude Opus, Sonnet, Haiku über die native API) und OpenRouter (Zugang zu 100+ Modellen verschiedener Anbieter). Jeder OpenAI-kompatible API-Endpoint funktioniert, sodass Sie auch Dienste wie Together AI, Groq, Mistral oder jeden lokalen Server mit einer OpenAI-kompatiblen Oberfläche verwenden können.</p></div>
+        <div class="faq-answer"><p>WebBrain unterstützt Compass, lokale Modelle über llama.cpp oder Ollama, Cloud-Anbieter wie OpenAI und Anthropic sowie Router wie OpenRouter. Du kannst auch einen eigenen OpenAI-kompatiblen Endpunkt verbinden.</p></div>
       </details>
       <details class="faq-question" id="recommended-model" data-faq-item>
         <summary><span>Welches ist das empfohlenste Modell?</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
@@ -699,7 +827,7 @@
       </details>
       <details class="faq-question" id="lm-studio" data-faq-item>
         <summary><span>Kann ich es auch in LM Studio verwenden?</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
-        <div class="faq-answer"><p>Ja. WebBrains schreibgeschützte Netzwerktools — <code>fetch_url</code> und <code>research_url</code> — werden auch als eigenständiges <a href="https://lmstudio.ai" target="_blank">LM Studio</a>-Plugin auf <a href="https://lmstudio.ai/webbrain/web-tools" target="_blank">webbrain/web-tools</a> veröffentlicht. Installieren Sie mit <code>lms clone webbrain/web-tools</code> und aktivieren Sie es in jedem LM Studio-Chat — jedes toolfähige Modell kann dann diese beiden Tools aufrufen, ohne dass Sie die Browser-Erweiterung installieren. Rein Node, kein Headless-Browser. Quelle: <a href="https://github.com/webbrain-one/webbrain/tree/main/lmstudio-plugin" target="_blank">lmstudio-plugin/</a>.</p></div>
+        <div class="faq-answer"><p>Ja. WebBrains schreibgeschützte Netzwerktools — <code>fetch_url</code> und <code>research_url</code> — werden auch als eigenständiges <a href="https://lmstudio.ai" target="_blank">LM Studio</a>-Plugin auf <a href="https://lmstudio.ai/webbrain/web-tools" target="_blank">webbrain/web-tools</a> veröffentlicht. Installieren Sie mit <code>lms clone webbrain/web-tools</code> und aktivieren Sie es in jedem LM Studio-Chat — jedes toolfähige Modell kann dann diese beiden Tools aufrufen, ohne dass Sie die Browser-Erweiterung installieren. Rein Node, kein Headless-Browser. Quelle: <a href="https://github.com/webbrain-one/webbrain/tree/main/integrations/lmstudio-plugin" target="_blank">integrations/lmstudio-plugin/</a>.</p></div>
       </details>
     </section>
     <section class="faq-topic" id="topic-browsers" data-faq-topic>
@@ -743,7 +871,7 @@
       </details>
       <details class="faq-question" id="disable-approval-questions" data-faq-item>
         <summary><span>Es stellt zu viele Fragen. Kann ich das deaktivieren?</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
-        <div class="faq-answer"><p>Diese Genehmigungsanfragen dienen Ihrer Sicherheit. Selbst auf vertrauenswürdigen Seiten können böswillige Akteure LLM-Anweisungen nachahmen oder Inhalt injizieren, der den Agenten dazu bringt, in Ihrem Namen Dinge zu tun, die Sie nicht genehmigen würden. Deshalb fragt WebBrain vor folgenreichen Aktionen nach. Wenn Sie diese Aufforderungen dennoch nicht durchlaufen möchten, geben Sie <code>/dangerously-skip-permissions</code> in der Seitenleiste ein, oder öffnen Sie das Seitenplugin, klicken auf das Zahnradsymbol im Header, gehen zum <strong>Permissions</strong>-Tab in <code>settings.html</code> und schalten <strong>Ask before consequential actions</strong> aus.</p></div>
+        <div class="faq-answer"><p>Diese Genehmigungsanfragen dienen Ihrer Sicherheit. Selbst auf vertrauenswürdigen Seiten können böswillige Akteure LLM-Anweisungen nachahmen oder Inhalt injizieren, der den Agenten dazu bringt, in Ihrem Namen Dinge zu tun, die Sie nicht genehmigen würden. Deshalb fragt WebBrain vor folgenreichen Aktionen nach. Wenn Sie diese Aufforderungen dennoch nicht durchlaufen möchten, geben Sie <code>/dangerously-skip-permissions</code> in der Seitenleiste ein, oder öffnen Sie das Seitenplugin, klicken auf das Zahnradsymbol im Header, gehen zum Bereich <strong>Berechtigungen und Datenschutz</strong> in <code>settings.html</code> und schalten <strong>Ask before consequential actions</strong> aus.</p></div>
       </details>
       <details class="faq-question" id="api-mutations" data-faq-item>
         <summary><span>Ruft WebBrain APIs direkt auf oder klickt es immer durch die Benutzeroberfläche?</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
@@ -751,11 +879,11 @@
       </details>
       <details class="faq-question" id="profile" data-faq-item>
         <summary><span>Wie funktioniert die Profil-Autoausfüllung und ist sie sicher?</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
-        <div class="faq-answer"><p>Die Profil-Autoausfüllung ist eine optionale Funktion unter <strong>Einstellungen → Memorie</strong>. Sie geben eine kurze Biografie ein — Name, Arbeits-E-Mail, Unternehmen und ein <em>Wegwerf</em>-Passwort für unkomplizierte Anmeldungen — und aktivieren sie. Wenn aktiviert, fügt WebBrain diesen Text dem System-Prompt des Agenten hinzu, damit er Anmeldeformulare ausfüllen kann, ohne jedes Mal zu fragen.</p><p>Der Text wird <strong>in Klartext</strong> im lokalen Speicher Ihres Browsers gespeichert. Er wird <strong>nicht</strong> an das WebBrain-Projekt übertragen, aber er <strong>wird</strong> an jeden LLM-Anbieter, den Sie konfiguriert haben, bei jedem Durchgang als Teil des System-Prompts gesendet. Standardmäßig deaktiviert.</p><p><strong>Geben Sie hier keine Passwörter für wichtige Konten</strong> ein (Google, Apple, iCloud, Banken, Arbeits-SSO, Haupt-E-Mail). Diese Konten sollten Zwei-Faktor-Authentifizierung verwenden und sollten ohnehin nicht an einen Agenten übergeben werden. Ein Wegwerfpasswort, das Sie für Newsletter-Anmeldungen und kostenlose Testversionen wiederverwenden, ist der vorgesehene Anwendungsfall.</p></div>
+        <div class="faq-answer"><p>Optionale Profilangaben wie Name oder geschäftliche E-Mail helfen beim Ausfüllen von Formularen.</p><p>Standardmäßig deaktiviert. Ist die Funktion aktiv, wird der Profiltext unverschlüsselt im Browser gespeichert und als Kontext an den ausgewählten Modellanbieter übermittelt, auch an den gehosteten WebBrain Compass, wenn dieser ausgewählt ist. Keine echten oder wiederverwendeten Passwörter oder andere Geheimnisse eingeben.</p><p>Die optionale Cloud-Synchronisierung verschlüsselt das Profil vor dem Upload und ist von Modellanfragen getrennt.</p></div>
       </details>
       <details class="faq-question" id="screenshot-redaction" data-faq-item>
         <summary><span>Garantiert die Screenshot-Retuschiereinstellung, dass meine Privatdaten nie ein Cloud-Vision-Modell erreichen?</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
-        <div class="faq-answer"><p>Nein — es reduziert die Exposition, es ist keine Garantie. Wenn aktiviert (<strong>Einstellungen → Erweitert → Screenshot-Retuschiereinstellung</strong>, standardmäßig deaktiviert), pixelt WebBrain Formularfelder und Text, der wie eine E-Mail-Adresse oder Telefonnummer aussieht, auf jedem Screenshot <em>bevor</em> es an ein Vision-Modell gesendet wird. Die Erkennung läuft vollständig auf Ihrem Gerät über DOM-Heuristiken; es wird nichts Zusätzliches übertragen.</p><p><strong>Es ist ein Best-Effort-Ansatz mit Fail-Open.</strong> Wenn der Erkennungsdienst nicht auf einer Seite laufen kann — beispielsweise direkt nach einer Navigation, auf PDF-Betrachtern oder auf eingeschränkten Browserseiten — wird das Screenshot trotzdem <em>unretuschiert</em> gesendet, anstatt Ihre Aufgabe abzubrechen. Inhalte, die die DOM-Heuristiken nicht sehen können (auf einem Canvas gezeichneter Text, PII in Bildern, ungewöhnliche Widgets), können ebenfalls durchschlüpfen. Und die Einstellung betrifft nur Screenshots: Seiten<em>text</em>, der an das Modell gesendet wird, wird nicht retuschiert.</p><p><strong>Für vollständige Vision-Privatsphäre verwenden Sie ein lokales Modell.</strong> Mit einem Offline-Anbieter wie llama.cpp oder Ollama verlassen Screenshots und Seitentext Ihre Maschine nie, daher gibt es nichts zu retuschieren — das ist die einzige Konfiguration, bei der Privatsphäre garantiert ist. Siehe "Kann ich WebBrain komplett offline nutzen?" oben.</p><p><strong>Keine Maschine, die ein visionfähiges lokales Modell betreiben kann?</strong> Ein guter Kompromiss ist ein kleines lokales Modell für Planung und Tool-Aufrufe (schnell und leicht genug für eine bescheidene CPU/GPU) gekoppelt mit einem Cloud-Anbieter für die Vision-Unteraufrufe, mit aktivierter Screenshot-Retuschiereinstellung. Sie behalten Ihr Gespräch und Seitentext auf dem Gerät, und jeder Screenshot, der zur Cloud-Vision geht, hat zuerst formularfelder und erkannte E-Mails/Telefonnummern verwischt — reduzierte Cloud-Exposition ohne Hardware für ein vollständiges lokales Vision-Modell. Konfigurieren Sie die Vision-Aufteilung unter <strong>Anbieter → Vision</strong> (siehe "Wie hält WebBrain Compass-LLM-Rechnungen unter Kontrolle?" oben).</p></div>
+        <div class="faq-answer"><p>Nein — es reduziert die Exposition, es ist keine Garantie. Wenn aktiviert (<strong>Einstellungen → Berechtigungen und Datenschutz → Sensible Inhalte auf Screenshots verpixeln</strong>, standardmäßig deaktiviert), pixelt WebBrain Formularfelder und Text, der wie eine E-Mail-Adresse oder Telefonnummer aussieht, auf jedem Screenshot <em>bevor</em> es an ein Vision-Modell gesendet wird. Die Erkennung läuft vollständig auf Ihrem Gerät über DOM-Heuristiken; es wird nichts Zusätzliches übertragen.</p><p><strong>Es ist ein Best-Effort-Ansatz mit Fail-Open.</strong> Wenn der Erkennungsdienst nicht auf einer Seite laufen kann — beispielsweise direkt nach einer Navigation, auf PDF-Betrachtern oder auf eingeschränkten Browserseiten — wird das Screenshot trotzdem <em>unretuschiert</em> gesendet, anstatt Ihre Aufgabe abzubrechen. Inhalte, die die DOM-Heuristiken nicht sehen können (auf einem Canvas gezeichneter Text, PII in Bildern, ungewöhnliche Widgets), können ebenfalls durchschlüpfen. Und die Einstellung betrifft nur Screenshots: Seiten<em>text</em>, der an das Modell gesendet wird, wird nicht retuschiert.</p><p><strong>Für vollständige Vision-Privatsphäre verwenden Sie ein lokales Modell.</strong> Mit einem Offline-Anbieter wie llama.cpp oder Ollama verlassen Screenshots und Seitentext Ihre Maschine nie, daher gibt es nichts zu retuschieren — das ist die einzige Konfiguration, bei der Privatsphäre garantiert ist. Siehe "Kann ich WebBrain komplett offline nutzen?" oben.</p><p><strong>Keine Maschine, die ein visionfähiges lokales Modell betreiben kann?</strong> Ein guter Kompromiss ist ein kleines lokales Modell für Planung und Tool-Aufrufe (schnell und leicht genug für eine bescheidene CPU/GPU) gekoppelt mit einem Cloud-Anbieter für die Vision-Unteraufrufe, mit aktivierter Screenshot-Retuschiereinstellung. Sie behalten Ihr Gespräch und Seitentext auf dem Gerät, und jeder Screenshot, der zur Cloud-Vision geht, hat zuerst formularfelder und erkannte E-Mails/Telefonnummern verwischt — reduzierte Cloud-Exposition ohne Hardware für ein vollständiges lokales Vision-Modell. Konfigurieren Sie die Vision-Aufteilung unter <strong>Einstellungen → Modelle → Vision</strong> (siehe "Wie hält WebBrain Compass-LLM-Rechnungen unter Kontrolle?" oben).</p></div>
       </details>
       <details class="faq-question" id="page-context" data-faq-item>
         <summary><span>Sendet WebBrain das gesamte DOM an das KI-Modell?</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
@@ -779,12 +907,31 @@
     <div class="wb-footer-row">
       <div class="wb-footer-links">
         <a href="/de/">Browser-Erweiterung</a>
+      <details class="wb-footer-usecases">
+        <summary>Anwendungsfälle<span class="wb-footer-usecases-caret" aria-hidden="true">▴</span></summary>
+        <div class="wb-footer-usecases-list">
+          <a href="/support-email-actions/de/" lang="de" dir="auto">So setzt du die Anleitung aus einer Support-Mail um</a>
+          <a href="/ai-coupon-finder/de/" lang="de" dir="auto">Gutscheincodes mit einem Klick finden</a>
+          <a href="/ai-grocery-shopping/de/" lang="de" dir="auto">Von der Rezeptidee zum Warenkorb</a>
+          <a href="/use-cases/summarize-python-packages/de/" lang="de" dir="auto">Fassen Sie ein Python-Paket auf PyPI zusammen</a>
+          <a href="/use-cases/make-flashcards-from-wikipedia/de/" lang="de" dir="auto">Erstellen Sie Karteikarten aus einem Wikipedia-Artikel</a>
+          <a href="/use-cases/summarize-court-opinions/de/" lang="de" dir="auto">Fassen Sie eine Gerichtsentscheidung auf Justia zusammen</a>
+          <a href="/use-cases/read-sec-filings/de/" lang="de" dir="auto">Prüfen Sie den Netto-Umsatz in einer 10-K-Einreichung auf SEC EDGAR</a>
+          <a href="/use-cases/summarize-pubchem-compounds/de/" lang="de" dir="auto">Fassen Sie eine PubChem-Verbindung zusammen</a>
+          <a href="/use-cases/read-patent-claims/de/" lang="de" dir="auto">Lesen Sie Patentansprüche in einfacher Sprache</a>
+          <a href="/use-cases/extract-job-requirements/de/" lang="de" dir="auto">Extrahieren Sie Gehalt und Stellenanforderungen</a>
+          <a href="/use-cases/summarize-property-listings/de/" lang="de" dir="auto">Fassen Sie ein Immobilieninserat zusammen</a>
+          <a href="/use-cases/trace-news-sources/de/" lang="de" dir="auto">Verfolgen Sie eine Nachrichtengeschichte bis zu ihrer Quelle</a>
+          <a href="/use-cases/check-hotel-cancellation-rules/de/" lang="de" dir="auto">Prüfen Sie Hotel-Stornoregeln</a>
+        </div>
+      </details>
         <a href="/websites/">Für Websites</a>
-        <a href="/companion/de/">Desktop-Companion</a>
+        <a href="/desktop/de/">Desktop</a>
         <a href="/research/">Forschung</a>
-        <a href="/docs/">Dokumentation</a>
+        <a href="/docs/de/">Dokumentation</a>
         <a href="/docs/de/faq/">FAQ</a>
         <a href="/blog/">Blog</a>
+        <a href="/ambassadors/">Botschafter</a>
         <a href="/privacy">Datenschutzrichtlinie</a>
         <a href="https://github.com/webbrain-one/webbrain/issues" target="_blank" rel="noopener">Fehler melden</a>
         <a href="https://github.com/webbrain-one/webbrain/blob/main/LICENSE" target="_blank" rel="noopener">GPL-3.0-Lizenz</a>
@@ -808,19 +955,30 @@
       const themeButton = document.querySelector('[data-theme-toggle]');
       const sidebarButton = document.querySelector('[data-sidebar-toggle]');
       const languageSelect = document.querySelector('[data-faq-language]');
-      const languageRoutes = Object.freeze({"en":"/docs/faq/","es":"/docs/es/faq/","fr":"/docs/fr/faq/","tr":"/docs/tr/faq/","zh":"/docs/zh/faq/","ru":"/docs/ru/faq/","uk":"/docs/uk/faq/","ar":"/docs/ar/faq/","ja":"/docs/ja/faq/","ko":"/docs/ko/faq/","id":"/docs/id/faq/","th":"/docs/th/faq/","ms":"/docs/ms/faq/","tl":"/docs/tl/faq/","he":"/docs/he/faq/","hi":"/docs/hi/faq/","pt":"/docs/pt/faq/","vi":"/docs/vi/faq/","bn":"/docs/bn/faq/","fa":"/docs/fa/faq/","nl":"/docs/nl/faq/","de":"/docs/de/faq/"});
+      const languageRoutes = Object.freeze({"en":"/docs/faq/","hi":"/docs/hi/faq/","es":"/docs/es/faq/","fr":"/docs/fr/faq/","tr":"/docs/tr/faq/","zh":"/docs/zh/faq/","ru":"/docs/ru/faq/","uk":"/docs/uk/faq/","ar":"/docs/ar/faq/","ja":"/docs/ja/faq/","ko":"/docs/ko/faq/","id":"/docs/id/faq/","th":"/docs/th/faq/","ms":"/docs/ms/faq/","tl":"/docs/tl/faq/","he":"/docs/he/faq/","pt":"/docs/pt/faq/","vi":"/docs/vi/faq/","bn":"/docs/bn/faq/","fa":"/docs/fa/faq/","nl":"/docs/nl/faq/","de":"/docs/de/faq/","az":"/docs/az/faq/","el":"/docs/el/faq/","ku":"/docs/ku/faq/","bg":"/docs/bg/faq/","ro":"/docs/ro/faq/","ka":"/docs/ka/faq/"});
       const searchInput = document.querySelector('[data-faq-search]');
       const emptyState = document.querySelector('[data-faq-empty]');
       const topics = Array.from(document.querySelectorAll('[data-faq-topic]'));
 
       function setTheme(theme, persist) {
         root.dataset.theme = theme;
-        themeButton.textContent = theme === 'dark' ? '☀' : '☾';
         if (persist) try { localStorage.setItem('webbrain-theme', theme); } catch (_) {}
       }
       setTheme(root.dataset.theme === 'light' ? 'light' : 'dark', false);
       themeButton.addEventListener('click', function () {
-        setTheme(root.dataset.theme === 'light' ? 'dark' : 'light', true);
+        const next = root.dataset.theme === 'light' ? 'dark' : 'light';
+        setTheme(next, true);
+        const incoming = themeButton.querySelector(next === 'light' ? '.icon-moon' : '.icon-sun');
+        const outgoing = themeButton.querySelector(next === 'light' ? '.icon-sun' : '.icon-moon');
+        [incoming, outgoing].forEach(function (el) {
+          el.classList.remove('icon-rise-in', 'icon-set-out');
+          void el.offsetWidth;
+        });
+        incoming.classList.add('icon-rise-in');
+        outgoing.classList.add('icon-set-out');
+      });
+      themeButton.addEventListener('animationend', function (e) {
+        e.target.classList.remove('icon-rise-in', 'icon-set-out');
       });
 
       languageSelect.addEventListener('change', function () {

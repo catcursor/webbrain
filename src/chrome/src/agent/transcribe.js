@@ -1,31 +1,5 @@
-/**
- * Whisper-compatible transcription client.
- *
- * Used by the Tab Recorder's optional "Transcribe after recording" toggle.
- * We POST the recorded audio (or audio+video webm) to an OpenAI-compatible
- * /v1/audio/transcriptions endpoint and save the text result alongside
- * the .webm.
- *
- * Provider selection
- *   The Whisper API isn't a separate first-class provider in webbrain's
- *   provider manager — that would mean another settings tab. Instead we
- *   reuse whichever existing OpenAI-compatible provider the user already
- *   has configured. We try them in this order:
- *
- *     openai      → model "whisper-1" (canonical home of Whisper)
- *     groq        → "whisper-large-v3" (fastest, basically free)
- *     lmstudio    → user-configured local Whisper model
- *     llamacpp    → user-configured local Whisper model
- *     anything else of type 'openai' with apiKey + baseUrl
- *
- *   Providers that don't host Whisper (anthropic, deepseek-chat-only, xai,
- *   mistral, Kimi, gemini's chat endpoint) are skipped.
- *
- * Error model
- *   Returns { ok: false, error: "..." } on failure rather than throwing,
- *   so the caller (background's stop_tab_recording) can record-but-not-
- *   transcribe gracefully — the user still gets their .webm.
- */
+import { ownEndpoint } from '../providers/self-hosted.js';
+// Only send audio to the endpoint explicitly saved in Providers → Speech.
 
 import {
   normalizeOpenAICompatibleBaseUrl,
@@ -33,65 +7,6 @@ import {
 } from '../providers/provider-compatibility.js';
 import { fetchWithFallback } from '../providers/fetch-with-fallback.js';
 
-// Provider id → default Whisper-style model name.
-const WHISPER_MODEL_BY_PROVIDER = {
-  openai: 'whisper-1',
-  groq: 'whisper-large-v3',
-  // Local servers vary; sensible default but users can override via
-  // settings.transcriptionModel (added in a later release if needed).
-  lmstudio: 'whisper-1',
-  llamacpp: 'whisper-1',
-};
-
-// Providers that definitely DON'T host Whisper. Skip even if they have
-// an apiKey configured.
-const NO_WHISPER = new Set([
-  'anthropic', // Claude — no audio transcription endpoint
-  'gemini',    // separate audio endpoint, not OpenAI-compatible for transcription
-  'deepseek',  // chat-only
-  'xai',       // chat-only
-  'mistral',   // chat-only (audio in private beta as of writing)
-  'nvidia',    // chat-only via NIM
-  'kimi',      // Moonshot chat-completions API has no audio transcription endpoint
-]);
-
-function pickProvider(providers) {
-  const order = ['openai', 'groq', 'lmstudio', 'llamacpp'];
-  // First try the priority list…
-  for (const id of order) {
-    const p = providers.get?.(id) ?? providers[id];
-    if (!p) continue;
-    const cfg = p.config || p;
-    if (NO_WHISPER.has(id)) continue;
-    if (cfg.enabled !== false && cfg.baseUrl && (cfg.apiKey || id === 'lmstudio' || id === 'llamacpp')) {
-      return { id, baseUrl: cfg.baseUrl, apiKey: cfg.apiKey || '' };
-    }
-  }
-  // …then any other OpenAI-compatible provider not on the blocklist.
-  const iter = providers.entries ? providers.entries() : Object.entries(providers);
-  for (const [id, p] of iter) {
-    const cfg = p.config || p;
-    const sourceProviderId = cfg.duplicateOf || id;
-    if (NO_WHISPER.has(sourceProviderId)) continue;
-    if (cfg.type !== 'openai') continue;
-    if (cfg.enabled === false) continue;
-    if (!cfg.baseUrl) continue;
-    if (!cfg.apiKey) continue;
-    return { id, sourceProviderId, baseUrl: cfg.baseUrl, apiKey: cfg.apiKey };
-  }
-  return null;
-}
-
-/**
- * Read the user's explicit transcription override from storage if set.
- *
- * Lives in chrome.storage.local under `transcriptionModel = {baseUrl, apiKey,
- * model}` — written by Providers → Speech. All three
- * fields must be present (baseUrl, model required; apiKey optional for
- * local servers like LM Studio / llama.cpp) for the override to win over
- * the auto-pick path. Returns null when not set so callers can fall
- * through to pickProvider().
- */
 async function readTranscriptionOverride() {
   try {
     const api = (typeof chrome !== 'undefined' ? chrome : (typeof browser !== 'undefined' ? browser : null));
@@ -104,7 +19,7 @@ async function readTranscriptionOverride() {
     if (!baseUrl || !model) return null; // partial → not an override
     return {
       id: 'transcription-override',
-      baseUrl: normalizeOpenAICompatibleBaseUrl(baseUrl),
+      baseUrl: normalizeOpenAICompatibleBaseUrl(ownEndpoint(baseUrl)),
       apiKey: (cfg.apiKey || '').trim(),
       explicitModel: model,
     };
@@ -116,7 +31,7 @@ async function readTranscriptionOverride() {
 /**
  * Transcribe a webm/wav/mp3 blob.
  *
- * @param {Map|Object} providers — providerManager.providers (Map) or a plain object.
+ * @param {Map|Object} providers Retained for caller compatibility. Chat providers are ignored.
  * @param {Blob} audioBlob
  * @param {object} opts
  * @param {string} [opts.filename='recording.webm']
@@ -128,12 +43,7 @@ export async function transcribeAudio(providers, audioBlob, opts = {}) {
     return { ok: false, error: 'Transcription: empty audio blob.' };
   }
   if (!String(audioBlob.type || '').startsWith('audio/')) return { ok: false, error: 'Video recordings are not uploaded for transcription. Record audio only.' };
-  // Explicit Providers → Speech override wins over the
-  // auto-pick path. When the user has bothered to fill in a base URL +
-  // model, that's a strong signal that they want THOSE rather than the
-  // first OpenAI-compatible provider in their list.
-  const override = await readTranscriptionOverride();
-  const picked = override;
+  const picked = await readTranscriptionOverride();
   if (!picked) {
     return {
       ok: false,
@@ -141,8 +51,7 @@ export async function transcribeAudio(providers, audioBlob, opts = {}) {
     };
   }
 
-  const sourceProviderId = picked.sourceProviderId || picked.id;
-  const model = opts.modelOverride || picked.explicitModel || WHISPER_MODEL_BY_PROVIDER[sourceProviderId] || 'whisper-1';
+  const model = opts.modelOverride || picked.explicitModel;
   const filename = opts.filename || 'recording.webm';
 
   // Explicit overrides may be imported from an older version as a bare local
@@ -199,18 +108,9 @@ export async function transcribeAudio(providers, audioBlob, opts = {}) {
       res.status === 415 &&
       /application\/json|must.*use.*json/i.test(detail);
     if (isChatOnlyEndpoint) {
-      const isLocal = sourceProviderId === 'lmstudio' || sourceProviderId === 'llamacpp';
       return {
         ok: false,
-        error:
-          `Transcription failed: ${picked.id} (${picked.baseUrl}) doesn't host a Whisper transcription endpoint — its server only accepts JSON, ` +
-          `not multipart audio uploads. ` +
-          (isLocal
-            ? `Either load a GGUF Whisper model in that server (LM Studio 0.3+ and recent llama.cpp builds support whisper.cpp models), ` +
-              `or add an API key for OpenAI (whisper-1) or Groq (whisper-large-v3) in Providers → LLM — those host Whisper natively ` +
-              `and will be auto-picked when configured.`
-            : `Add an API key for OpenAI (whisper-1) or Groq (whisper-large-v3) in Providers → LLM — webbrain auto-picks the first ` +
-              `Whisper-capable provider, so a configured OpenAI key takes priority.`),
+        error: 'This server only accepts JSON. Configure an audio transcription endpoint in Providers → Speech.',
       };
     }
 

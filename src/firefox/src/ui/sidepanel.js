@@ -1,7 +1,16 @@
+import { installVoiceReview } from './voice-review.js';
+import { installDictation } from './dictation.js';
+import { appendRecommendations, installPageActions } from './page-actions.js';
+import { installResponseShare } from './response-share.js';
+import { requestVisualDataConsent } from '../trace/research-consent.js';
+import { DECISION_SETTINGS_KEYS, browserDecisionBackboneRequested, decisionFeatureEnabled, resolveDecisionConfig } from '../agent/decision-config.js';
+import { openPromptLibrary } from './prompt-library.js';
 import { historyRecoveryMetadata } from '../chat-history-recovery.js';
 import { renderPageFeedbackNote } from './page-feedback-ui.js';
 import { appendGeneratedMedia, restoreGeneratedMedia } from './generated-media-view.js';
 import { saveScreenshot } from './screenshot-download.js';
+import { hasSafariAIConsent, isSafariWebExtension, safariResearchEnabled } from '../safari-ai-consent.js';
+import { confirmSafariRecipient } from './safari-ai-consent.js';
 /**
  * WebBrain Side Panel — Chat UI logic.
  * Default: compact history in chat plus the live label; click for status-only mode.
@@ -13,6 +22,7 @@ import { createTimeoutRing, updateTimeoutRing } from './timeout-ring.js';
 import { mountActivityBrain } from './activity-brain.js';
 import { createComposerModePins } from './composer-mode-pin.js';
 import { t, getLocale, setLocale, LANGUAGES, applyDOMTranslations, translationsForKey } from './i18n.js';
+import { bindScreenshotMarkup } from './screenshot-markup.js';
 import { CAPABILITY_LABEL, PERMISSION_GATE_SESSION_OFF_KEY, uploadApprovalCard } from '../agent/permission-gate.js';
 import { sanitizeMarkdownLinks, linkifyPlainUrls } from './markdown-link.js';
 import { installChatLinkIcons } from './chat-link-icons.js';
@@ -28,9 +38,9 @@ import {
   saveUiScale,
   uiScaleShortcutAction,
 } from './ui-scale.js';
-import { buildRecommendedActions, shouldShowRecommendedActions } from './recommended-actions.js';
+import { buildRecommendedActions, isDocumentTabUrl, recommendedActionLimit, shouldShowRecommendedActions } from './recommended-actions.js';
 import { createContextMenuPromptHandler } from './context-menu-prompts.js';
-import { createNewtabHandoff } from './newtab-handoff.js';
+import { createNewtabHandoff, NEWTAB_HANDOFF_TARGET_PANEL, NEWTAB_HANDOFF_TARGET_TAB_CHAT } from './newtab-handoff.js'; // @firefox-only
 import {
   formatSelectionPromptForDisplay,
   normalizeSelectionAction,
@@ -45,6 +55,7 @@ import {
   repairChatHistoryRecordMessages,
   saveChatHistoryRecord,
 } from './chat-history-store.js';
+import { enhanceFlashcards } from './flashcards.js';
 import { historyTextFromElement } from './history-text.js';
 import { claimRunError } from './run-error-dedupe.js';
 import { createFailureRecoveryCard, syncFailureRecoveryMessages } from './failure-recovery.js';
@@ -109,6 +120,10 @@ const _btwParams = new URLSearchParams(window.location.search);
 const isBtwWindow = _btwParams.get('btw') === '1';
 const btwSourceTabId = isBtwWindow ? (Number(_btwParams.get('forkFromTabId')) || null) : null;
 const btwInitialPrompt = isBtwWindow ? (_btwParams.get('prompt') || '') : '';
+// The full-page chat that Ask in the WebBrain new tab opens in that same tab (`tab=1`). Like the
+// standalone window it stays in Ask, but it lives in an ordinary tab among others, so it is bound
+// to that one tab: it never follows tab switches.
+const isTabChat = isStandaloneWindow && _btwParams.get('tab') === '1';
 let _btwReadyResolve = null;
 let _btwReadySettled = false;
 const btwReady = new Promise((resolve) => { _btwReadyResolve = resolve; });
@@ -312,7 +327,6 @@ const storeReviewFeedbackEl = document.getElementById('store-review-feedback');
 const scheduledJobsEl = document.getElementById('scheduled-jobs');
 const stopBtn = document.getElementById('btn-stop');
 const RECOMMENDED_ACTIONS_COLLAPSED_KEY = 'recommendedActionsCollapsed';
-const WEBBRAIN_PROMOTION_ACTION_IDS = new Set(['tweet-webbrain', 'post-webbrain-linkedin']);
 const PLACEHOLDER_ROTATION_INTERVAL_MS = 10_000;
 const ASK_PLACEHOLDER_KEYS = [
   'sp.input.ask_placeholder',
@@ -322,12 +336,14 @@ const ASK_PLACEHOLDER_KEYS = [
 const AUTO_PLACEHOLDER_KEYS = [ASK_PLACEHOLDER_KEYS[0], 'sp.input.act_placeholder', ...ASK_PLACEHOLDER_KEYS.slice(1)];
 const PERMISSION_REMINDER_PLACEHOLDER_KEY = 'sp.input.placeholder_tip.skip_permissions';
 let pendingAnswerSelection = null;
+let responseShareController = null;
 let selectionAskActionRefreshFrame = null;
 let selectionAskActionRefreshTimer = null;
 let selectionAskActionLocale = '';
 let selectionAskActionLabel = '';
 const SLASH_COMMANDS = [
   { value: '/help', usage: '/help', descriptionKey: 'sp.slash.help', action: 'show', outOfBand: true },
+  { value: '/prompts', usage: '/prompts [search]', descriptionKey: 'sp.slash.prompts', action: 'show', acceptsPayload: true },
   {
     value: '/schedule',
     usage: '/schedule [prompt] | /schedule --list',
@@ -415,6 +431,7 @@ const SLASH_COMMANDS = [
     descriptionKey: 'sp.slash.screenshot',
     action: 'viewport',
     outOfBand: true,
+    optionAliases: { '--full-screen': '--full-page' },
     options: [
       { value: '--full-page', descriptionKey: 'sp.slash.full_page_screenshot', action: 'full-page', outOfBand: false, disallowPayload: true },
     ],
@@ -444,12 +461,13 @@ const SLASH_COMMANDS = [
   },
   {
     value: '/import',
-    usage: '/import <json> | /import --file',
+    usage: '/import [--replace] <json> | /import --file [--replace]',
     descriptionKey: 'sp.slash.import_config',
     action: 'json',
     acceptsPayload: true,
     options: [
       { value: '--file', descriptionKey: 'sp.slash.import_config_file', action: 'file', disallowPayload: true },
+      { value: '--replace', descriptionKey: 'sp.slash.import_config_replace' },
     ],
   },
   { value: '/profile', usage: '/profile', descriptionKey: 'sp.slash.profile', action: 'toggle' },
@@ -532,7 +550,8 @@ function parseSlashInvocation(value) {
       break;
     }
 
-    const optionValue = optionToken.toLowerCase();
+    const flag = optionToken.toLowerCase();
+    const optionValue = command.optionAliases?.[flag] || flag;
     const option = slashCommandOptions(command).find((candidate) => candidate.value === optionValue);
     if (!option || selectedValues.has(optionValue)) {
       return { error: 'invalid-usage', command, commandToken };
@@ -770,7 +789,6 @@ const standaloneRagReadiness = isStandaloneWindow && standaloneRagReadinessRoot
   : null;
 standaloneRagReadinessRoot?.classList.add('hidden');
 let recommendedActionsCollapsed = false;
-let webbrainPromotionHasAnimated = false;
 let slashCommandMatches = [];
 let slashCommandSelectedIndex = 0;
 let busySlashNoticeLastShownAt = 0;
@@ -812,6 +830,9 @@ function setTabProcessing(tabId, processing) {
     if (!effectiveProcessing && composerModePinCheckPending) void revalidateComposerModePin();
     syncSelectionScopeRestoreAvailability();
     if (typeof syncFailureRecoveryButtons === 'function') syncFailureRecoveryButtons();
+    if (!effectiveProcessing && typeof expireGuardSupervisionChoices === 'function') {
+      expireGuardSupervisionChoices(numericTabId);
+    }
     if (typeof updateActWarning === 'function') updateActWarning();
   }
 }
@@ -1080,12 +1101,15 @@ const {
     if (tabId == null || sameTabId(currentTabId, tabId)) renderQueuedComposerMessages();
   },
 });
+// @firefox-only:start
 // A task typed into the WebBrain new tab arrives through extension storage:
 // Ask and Act both run immediately (Act still goes through Plan before Act when it is on).
 const newtabHandoff = createNewtabHandoff({
   storage: browser.storage.local,
   onChanged: browser.storage.onChanged,
   getCurrentTabId: () => currentTabId,
+  // Ask from the new tab is for the full-page chat; a panel open beside that tab must leave it.
+  receiver: isTabChat ? NEWTAB_HANDOFF_TARGET_TAB_CHAT : NEWTAB_HANDOFF_TARGET_PANEL,
   getIsProcessing: () => isProcessing,
   getIsBlocked: () => isConversationClearInProgress(),
   getIsDocumentVisible: () => document.visibilityState !== 'hidden',
@@ -1096,6 +1120,7 @@ const newtabHandoff = createNewtabHandoff({
   sendMessage,
 });
 newtabHandoff.watch();
+// @firefox-only:end
 // Completion notification + success celebration. Default on; togglable via Settings.
 let notifySoundEnabled = true;
 let completionConfettiEnabled = true;
@@ -1246,6 +1271,8 @@ async function openStoreReviewPrompt() {
 }
 
 async function maybePromptStoreReviewAfterSuccess() {
+  // Safari has its own store and review flow.
+  if (globalThis.location?.protocol === 'safari-web-extension:') return;
   if (isProcessing || !storeReviewEl) return;
   await loadStoreReviewState();
   const onboardingStored = await browser.storage.local.get('onboardingComplete');
@@ -1394,6 +1421,7 @@ function updatesContainStoreReviewFailure(updates) {
   return runUiUpdatesForCurrentTask(updates).some((u) => (
     u?.type === 'error' || u?.type === 'quota' ||
     (u?.type === 'run_status' && ['persistence_degraded', 'cancelled', 'stopped'].includes(u?.data?.status)) ||
+    (u?.type === 'run_status' && ['ask_done', 'ask_unread_content'].includes(u?.data?.reason) && ['partial', 'failed'].includes(u.data.status)) ||
     u?.type === 'attachment_rejected' ||
     u?.type === 'max_steps_reached' ||
     u?.error ||
@@ -1963,7 +1991,7 @@ function closePermissionGatePopover() {
 }
 
 async function openPermissionsSettingsPage() {
-  const url = browser.runtime.getURL('src/ui/permissions.html');
+  const url = browser.runtime.getURL('src/ui/settings.html#permissions');
   try {
     await browser.tabs.create({ url });
   } catch {
@@ -1998,6 +2026,97 @@ document.addEventListener('click', (event) => {
 composerModePickerReady = true;
 renderPermissionGateControl();
 renderComposerModePicker();
+
+// The lightning switch follows the browser-decision feature selected in Settings.
+const V50_DECISION_BACKBONE_KEY = 'v50DecisionBackbone';
+const WEBBRAIN_DEVICE_GUID_KEY = 'webbrainDeviceGuid';
+const WEBBRAIN_SUBSCRIBE_URL = 'https://webbrain.one/subscribe';
+const decisionBackboneKeys = [...DECISION_SETTINGS_KEYS, V50_DECISION_BACKBONE_KEY, 'strictSecretMode', WEBBRAIN_DEVICE_GUID_KEY];
+const decisionBackboneBtn = document.getElementById('btn-decision-backbone');
+const decisionBackboneSubscribe = document.getElementById('decision-backbone-subscribe');
+let decisionBackboneRevision = 0;
+
+async function renderDecisionBackboneControl() {
+  if (!decisionBackboneBtn) return;
+  const revision = ++decisionBackboneRevision;
+  decisionBackboneBtn.disabled = true;
+  const source = providerPickerSourceById.get(selectedProviderId) || selectedProviderId;
+  const managed = ['webbrain_cloud', 'webbrain_cloud_max'].includes(source);
+  const online = navigator.onLine !== false;
+  let available = false;
+  let active = false;
+  let secretMode = false;
+  let deviceGuid = '';
+  try {
+    const stored = await browser.storage.local.get(decisionBackboneKeys);
+    // Auto's on-device checks do not include browser actions. Explicit On and
+    // managed Auto use the same browser capability resolver as the agent.
+    const config = resolveDecisionConfig(stored, managed ? {} : null, { feature: 'browser' });
+    secretMode = !!stored.strictSecretMode;
+    available = managed && !secretMode && decisionFeatureEnabled(config, 'browser')
+      && (config.local || online);
+    active = available && browserDecisionBackboneRequested(stored);
+    deviceGuid = String(stored[WEBBRAIN_DEVICE_GUID_KEY] || '');
+  } catch { /* Missing storage or an invalid endpoint leaves the switch disabled. */ }
+  if (revision !== decisionBackboneRevision) return;
+  decisionBackboneBtn.classList.toggle('is-active', active);
+  decisionBackboneBtn.setAttribute('aria-pressed', String(active));
+  decisionBackboneBtn.disabled = !available;
+  const base = t(active ? 'sp.decision_backbone.button_on' : 'sp.decision_backbone.button');
+  const label = available ? base : `${base} — ${t('sp.decision_backbone.unavailable')}`;
+  decisionBackboneBtn.title = label;
+  decisionBackboneBtn.setAttribute('aria-label', label);
+  // The bolt only ever lights up for a managed Compass provider, so with another
+  // provider selected the popover carries the one click that changes it: the
+  // device-bound subscribe page, the same link the quota card and Settings hand
+  // out. Strict Secret mode and an offline browser refuse browser decisions
+  // whatever the provider is, so no subscription is offered for those either.
+  if (decisionBackboneSubscribe) {
+    decisionBackboneSubscribe.hidden = managed || secretMode || !online;
+    const subscribe = new URL(WEBBRAIN_SUBSCRIBE_URL);
+    if (deviceGuid) subscribe.searchParams.set('client_reference_id', deviceGuid);
+    decisionBackboneSubscribe.href = subscribe.toString();
+  }
+}
+
+decisionBackboneBtn?.addEventListener('click', async () => {
+  if (decisionBackboneBtn.disabled) return;
+  const active = decisionBackboneBtn.getAttribute('aria-pressed') !== 'true';
+  decisionBackboneBtn.disabled = true;
+  try { await browser.storage.local.set({ [V50_DECISION_BACKBONE_KEY]: active }); }
+  catch { /* Render the persisted choice if the write failed. */ }
+  await renderDecisionBackboneControl();
+});
+
+// The popover is hover-driven, but its subscribe link sits far to the side of
+// the bolt: a pointer heading for the text leaves the switch's 28px box before
+// it reaches the popover, and a pure-CSS hover closes the box on the way. The
+// menu therefore pins the popover open while the pointer is over either of them
+// and for a short grace period after it leaves, which is also what keeps the
+// link clickable at all.
+const decisionBackboneMenu = document.getElementById('decision-backbone-menu');
+let decisionBackbonePinTimer = 0;
+const pinDecisionBackbonePopover = () => {
+  clearTimeout(decisionBackbonePinTimer);
+  decisionBackboneMenu?.classList.add('is-pinned');
+};
+const releaseDecisionBackbonePopover = () => {
+  clearTimeout(decisionBackbonePinTimer);
+  decisionBackbonePinTimer = setTimeout(() => decisionBackboneMenu?.classList.remove('is-pinned'), 500);
+};
+decisionBackboneMenu?.addEventListener('pointerenter', pinDecisionBackbonePopover);
+decisionBackboneMenu?.addEventListener('pointerleave', releaseDecisionBackbonePopover);
+decisionBackboneSubscribe?.addEventListener('click', () => {
+  clearTimeout(decisionBackbonePinTimer);
+  decisionBackboneMenu?.classList.remove('is-pinned');
+});
+
+browser.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && decisionBackboneKeys.some(key => key in changes)) void renderDecisionBackboneControl();
+});
+window.addEventListener('online', renderDecisionBackboneControl);
+window.addEventListener('offline', renderDecisionBackboneControl);
+renderDecisionBackboneControl();
 
 // An automatically routed run that is acting in the visible tab.
 // The mode of the run on screen, while it is going. It can differ from the
@@ -2247,7 +2366,7 @@ function nodeHasAssistantRenderableContent(node) {
   if (node.nodeType !== 1) return false;
   // Copy controls accompany output; their invisible labels must not reveal
   // an empty reply after its text is cleared or its progress log is hidden.
-  if (node.matches?.('.msg-copy-btn, .code-copy-btn')) return false;
+  if (node.matches?.('.msg-copy-btn, .msg-share-btn, .code-copy-btn, .pa-evidence')) return false;
   if (!progressContentNodeIsVisible(node)) return false;
   if (node.matches?.(ASSISTANT_RENDERABLE_ELEMENT_SELECTOR)) return true;
   for (const child of node.childNodes || []) {
@@ -2372,7 +2491,7 @@ function extractChatHistoryMessages(root = messagesEl) {
     msgEl.querySelector('.message-text')?.dataset.responseIncomplete !== 'true'
   )).map((msgEl, index) => {
     const clone = msgEl.cloneNode(true);
-    clone.querySelectorAll('button, input, textarea, select, .msg-copy-btn, .code-copy-btn, .error-retry-btn')
+    clone.querySelectorAll('button, input, textarea, select, .msg-copy-btn, .msg-share-btn, .code-copy-btn, .error-retry-btn')
       .forEach((el) => el.remove());
     const textEl = clone.querySelector('.message-text') || clone.querySelector('.slash-command-text')
       || clone.querySelector('.message-content') || clone;
@@ -2983,9 +3102,16 @@ function enqueueQueuedComposerMessage(tabId, text, mode = null) {
 }
 
 function editQueuedComposerMessage(tabId, queueId) {
-  if (!sameTabId(currentTabId, tabId)) return;
-  const item = removeQueuedComposerMessage(tabId, queueId);
+  if (!sameTabId(currentTabId, tabId) || !sameTabId(renderedTabId, tabId)) return;
+  const item = getQueuedComposerMessages(tabId).find(queued => queued.id === queueId);
   if (!item) return;
+  // A queued turn can already be in the composer while its send is pending.
+  if (inputEl.value && inputEl.value !== item.text) {
+    showComposerToast(t('sp.perm.skip_hint_draft'), { duration: 5000 });
+    inputEl.focus();
+    return;
+  }
+  removeQueuedComposerMessage(tabId, queueId);
   resetComposerHistoryNavigation(tabId);
   inputEl.value = item.text;
   saveInputDraftForTab(tabId, item.text);
@@ -5061,7 +5187,9 @@ function clearScratchpad(tabId = currentTabId) {
 async function init() {
   const initialWindow = await browser.windows.getCurrent().catch(() => null);
   const initialWindowId = initialWindow?.id ?? null;
-  const [tab] = await browser.tabs.query(initialWindowId != null
+  // A tab chat is its own tab; the active tab of the window is only the same while it is in front.
+  const ownTab = isTabChat ? await browser.tabs.getCurrent().catch(() => null) : null;
+  const [tab] = ownTab ? [ownTab] : await browser.tabs.query(initialWindowId != null
     ? { active: true, windowId: initialWindowId }
     : { active: true, currentWindow: true });
   let initialTabId = tab?.id;
@@ -5075,7 +5203,7 @@ async function init() {
     } catch {
       // Degrade to an empty standalone window rather than aborting init.
     }
-  } else {
+  } else if (!isTabChat) {
     try {
       const state = await sendToBackground('agent_run_state', { tabId: initialTabId });
       const sourceTabId = researchEscalationSourceTabIdFromState(state);
@@ -5088,8 +5216,8 @@ async function init() {
   // Tab-activation events are extension-wide — every browser window fires
   // them, and each window has its own side panel instance. Without
   // scoping, activity in window B would silently retarget window A's
-  // panel to B's tab.
-  const windowScope = isBtwWindow ? null : createSidePanelWindowScope({
+  // panel to B's tab. A tab chat follows no tab but its own.
+  const windowScope = isBtwWindow || isTabChat ? null : createSidePanelWindowScope({
     browserApi: browser,
     initialWindowId: initialWindowId ?? tab?.windowId ?? null,
     getCurrentTabId: () => currentTabId,
@@ -5102,13 +5230,15 @@ async function init() {
       await windowScope.handleActivated(info);
     });
 
-    browser.tabs.onDetached.addListener((tabId, detachInfo) => {
-      windowScope.handleDetached(tabId, detachInfo);
-    });
+    if (browser.tabs.onDetached && browser.tabs.onAttached) {
+      browser.tabs.onDetached.addListener((tabId, detachInfo) => {
+        windowScope.handleDetached(tabId, detachInfo);
+      });
 
-    browser.tabs.onAttached.addListener(async (tabId, attachInfo) => {
-      await windowScope.handleAttached(tabId, attachInfo);
-    });
+      browser.tabs.onAttached.addListener(async (tabId, attachInfo) => {
+        await windowScope.handleAttached(tabId, attachInfo);
+      });
+    }
 
     browser.tabs.onUpdated?.addListener?.((tabId, changeInfo) => {
       if (tabId !== currentTabId || isProcessing) return;
@@ -5174,7 +5304,7 @@ async function init() {
   refreshRecommendedActions();
   await consumePendingContextMenuPrompt();
   drainQueuedContextMenuPrompts();
-  await newtabHandoff.start();
+  await newtabHandoff.start(); // @firefox-only
 
   // Listen for setting changes (from options page)
   if (verboseBtn) verboseBtn.classList.toggle('active', verboseMode);
@@ -5263,6 +5393,7 @@ async function waitForHistoryRecovery(tabId) {
 }
 
 async function switchToTab(newTabId) {
+  if (newTabId !== currentTabId) dictation?.cancel();
   // Reserve the user's latest tab intent before any lookup can yield. Returning
   // to the already-rendered tab must also invalidate an older pending switch.
   const switchGeneration = ++tabSwitchGeneration;
@@ -5329,6 +5460,7 @@ async function switchToTab(newTabId) {
       captureInputDraftForTab(outgoingTabId);
     }
 
+    document.querySelector('dialog.prompt-library[open]')?.close();
     currentTabId = newTabId;
     currentAssistantEl = null;
     resetChatNavigation();
@@ -5390,7 +5522,7 @@ async function switchToTab(newTabId) {
   consumePendingContextMenuPrompt()
     .then(() => drainQueuedPromptsAfterRunSettles(newTabId))
     .catch(() => {});
-  newtabHandoff.consume().catch(() => {});
+  newtabHandoff.consume().catch(() => {}); // @firefox-only
   if (visibleStateRefreshPending) requestVisibleSidePanelStateRefresh();
 }
 
@@ -5464,17 +5596,17 @@ function requestVisibleSidePanelStateRefresh() {
       }
       drainQueuedContextMenuPrompts();
     }).catch(() => {});
-    newtabHandoff.consume().catch(() => {});
+    newtabHandoff.consume().catch(() => {}); // @firefox-only
   }).catch(() => {});
   return refreshPromise;
 }
 
-async function refreshConversationScopeState(tabId = currentTabId, { apply = true } = {}) {
+async function refreshConversationScopeState(tabId = currentTabId, { apply = true, restoreOverlayHandoff = false } = {}) {
   const numericTabId = normalizePlanReviewTabId(tabId);
   if (numericTabId == null) return null;
   let state = null;
   try {
-    state = await sendToBackground('agent_run_state', { tabId: numericTabId });
+    state = await sendToBackground('agent_run_state', { tabId: numericTabId, restoreOverlayHandoff });
   } catch {
     return null;
   }
@@ -5615,7 +5747,7 @@ async function restoreActiveRunState(tabId = currentTabId) {
     await recoverActiveRunAfterFailedConversationClear(numericTabId);
     return;
   }
-  const state = await refreshConversationScopeState(numericTabId);
+  const state = await refreshConversationScopeState(numericTabId, { restoreOverlayHandoff: true });
   if (!state) return;
   const snapshotStillActive = await applyActiveRunState(numericTabId, state);
   if (!snapshotStillActive) return;
@@ -5630,7 +5762,7 @@ async function restoreActiveRunState(tabId = currentTabId) {
 }
 
 function isTerminalRunUiStatus(status) {
-  return ['completed', 'stopped', 'failed', 'cancelled', 'clarification_required'].includes(String(status || ''));
+  return ['completed', 'partial', 'stopped', 'failed', 'cancelled', 'clarification_required'].includes(String(status || ''));
 }
 
 /**
@@ -5681,7 +5813,9 @@ async function adoptRestoredRunState(tabId, state) {
       requireDurableSubmittedTurn: runUi.kind !== 'continue',
     });
     runEndedByStop = ['stopped', 'cancelled'].includes(res?.runStatus);
-    if (sameTabId(currentTabId, tabId)) renderReturnedQuota(assistantEl, res);
+    // Updates returned here can be drained from the journal as easily as they
+    // can be fresh, so none of them may claim the allowance is spent now.
+    if (sameTabId(currentTabId, tabId)) renderReturnedQuota(assistantEl, res, { restored: true });
     const returnedPlannerFailure = plannerRequestFailureUpdate(res?.updates);
     if (returnedPlannerFailure
         && sameTabId(currentTabId, tabId)
@@ -5703,7 +5837,7 @@ async function adoptRestoredRunState(tabId, state) {
         && !clearedConversationRunRequestIds.has(requestId)
         && !conversationClearFollowerCancellationRequestIds.has(requestId)) {
       renderAgentErrorUpdate(returnedErrorUpdate.data, tabId, requestId, {
-        submittedTurnDurable: res.submittedTurnDurable,
+        submittedTurnDurable: res.submittedTurnDurable, restored: true,
       });
     }
   } catch (error) {
@@ -5711,7 +5845,7 @@ async function adoptRestoredRunState(tabId, state) {
         && !isTabAbortRequested(tabId)
         && !clearedConversationRunRequestIds.has(requestId)
         && !conversationClearFollowerCancellationRequestIds.has(requestId)) {
-      renderAgentErrorUpdate({ message: error.message, quota: error.quota }, tabId, requestId);
+      renderAgentErrorUpdate({ message: error.message, quota: error.quota }, tabId, requestId, { restored: true });
     }
   } finally {
     adoptedRunRecoveryRequestIds.delete(requestId);
@@ -5799,6 +5933,36 @@ async function restorePendingCurrentClarification(tabId, state, assistantEl, sho
   return !!assistantEl.querySelector(`.clarify-card[data-clarify-id="${CSS.escape(pending.clarifyId)}"]`);
 }
 
+function hydrateOverlayTurnsIntoPanel(overlayTurns, { skipAssistantForRequestId = '' } = {}) {
+  if (!Array.isArray(overlayTurns) || !overlayTurns.length || !messagesEl) return false;
+  let hydrated = false;
+  for (const turn of overlayTurns) {
+    const turnId = String(turn?.requestId || '');
+    const question = String(turn?.question || '').trim();
+    if (!turnId || !question || clearedConversationRunRequestIds.has(turnId)) continue;
+    const existingUser = messagesEl.querySelector(`.message.user[data-overlay-turn-id="${CSS.escape(turnId)}"]`);
+    const existingAssistant = messagesEl.querySelector(`.message.assistant[data-run-request-id="${CSS.escape(turnId)}"]`);
+    if (!existingUser) {
+      const userEl = addMessage('user', question, { createdAt: turn.createdAt });
+      userEl.dataset.overlayTurnId = turnId;
+      if (existingAssistant?.parentNode === messagesEl) {
+        messagesEl.insertBefore(userEl, existingAssistant);
+      }
+      hydrated = true;
+    }
+    if (turnId !== skipAssistantForRequestId && !existingAssistant && typeof turn.answer === 'string' && turn.answer.trim()) {
+      const ansEl = addMessage('assistant', turn.answer, { createdAt: turn.createdAt });
+      ansEl.dataset.runRequestId = turnId;
+      hydrated = true;
+    }
+  }
+  if (hydrated) {
+    hideRecommendedActions();
+    schedulePersist();
+  }
+  return hydrated;
+}
+
 async function applyActiveRunState(numericTabId, state, { shouldContinue = () => true } = {}) {
   const runUi = state?.runUi && typeof state.runUi === 'object' ? state.runUi : null;
   const requestId = String(runUi?.requestId || '');
@@ -5810,6 +5974,17 @@ async function applyActiveRunState(numericTabId, state, { shouldContinue = () =>
     && sameTabId(currentTabId, numericTabId)
     && sameTabId(renderedTabId, numericTabId);
   if (!shouldApplyState()) return false;
+  if (state?.overlayTurns?.length) hydrateOverlayTurnsIntoPanel(state.overlayTurns, { skipAssistantForRequestId: requestId });
+  if (state?.overlayHandoff) {
+    applyOverlaySidePanelHandoff(state.overlayHandoff, numericTabId);
+  } else if (state?.focusComposer === true) {
+    focusComposerFromHandoff();
+  }
+  if (state?.startDictation === true) {
+    setTimeout(() => {
+      if (document.visibilityState !== 'hidden') dictation?.toggle?.();
+    }, 160);
+  }
   if (runUi?.requestId) {
     const lastAssistantEl = messagesEl.querySelector('.message.assistant:last-of-type');
     const runAssistantEl = messagesEl.querySelector(`.message.assistant[data-run-request-id="${CSS.escape(String(runUi.requestId))}"]`)
@@ -5892,7 +6067,9 @@ async function applyActiveRunState(numericTabId, state, { shouldContinue = () =>
       handleAgentUpdateMessage({
         target: 'sidepanel', action: 'agent_update', tabId: numericTabId,
         requestId: runUi.requestId, runId: runUi.runId, seq: event.seq,
-        type: event.type,
+        // Replayed journal events are history: a stored 402 may predate a
+        // weekly reset, so it must not be treated as a live allowance failure.
+        restored: true, type: event.type,
         data: event.type === 'run_complete'
           ? {
               ...event.data,
@@ -5935,6 +6112,15 @@ async function applyActiveRunState(numericTabId, state, { shouldContinue = () =>
       }).catch(() => {});
       if (!shouldApplyState()) return false;
     }
+  }
+  // The journal may have dropped an acknowledged notice. Restore controls
+  // only from the live choice, never from saved HTML or a replayed offer.
+  if ((state?.guardChoiceId || messagesEl.querySelector?.('.guard-supervision-notice[data-guard-choice-id]:not([data-guard-resolution])')?.dataset?.guardChoiceId)
+      && (!runUi || Number(runUi.seq || 0) >= Number(currentAssistantEl?.dataset.lastRenderedSeq || 0))) {
+    const choiceId = (state.running || state.starting) && requestId && !isTerminalRunUiStatus(runUi.status)
+      && !cancelledRunRecoveryRequestIds.has(requestId) ? state.guardChoiceId : '';
+    expireGuardSupervisionChoices(numericTabId, currentAssistantEl, choiceId);
+    if (choiceId) renderGuardSupervisionNotice(currentAssistantEl, { choiceId }, { tabId: numericTabId, requestId });
   }
   const pendingPlan = state?.pendingPlan;
   const lastPlanLifecycleEvent = [...(Array.isArray(runUi?.events) ? runUi.events : [])]
@@ -5987,14 +6173,16 @@ async function applyActiveRunState(numericTabId, state, { shouldContinue = () =>
     const restoredAllowanceCardMissing = (!!parseCostAllowanceError(runUi?.finalContent)
       && !currentAssistantEl?.querySelector('.cost-allowance-error'))
       || (runUi?.quota?.code === 'webbrain_cloud_free_tier_exceeded' && !currentAssistantEl?.querySelector('.compass-quota'));
-    if (runUi && ['completed', 'stopped', 'failed', 'cancelled', 'clarification_required'].includes(runUi.status)
+    if (runUi && ['completed', 'partial', 'stopped', 'failed', 'cancelled', 'clarification_required'].includes(runUi.status)
         && (Number(currentAssistantEl?.dataset.lastRenderedSeq || 0) < Number(runUi.seq || 0)
           || restoredAllowanceCardMissing)) {
       handleAgentUpdateMessage({
         tabId: numericTabId, requestId: runUi.requestId, runId: runUi.runId,
         ...(restoredAllowanceCardMissing ? {} : { seq: runUi.seq }), type: 'run_complete',
+        restored: true,
         data: {
           status: runUi.status,
+          ...(runUi.askOutcome ? { askOutcome: runUi.askOutcome } : {}),
           finalContent: runUi.finalContent,
           quota: runUi.quota || null,
           submittedTurnDurable: state?.submittedTurnDurable === true,
@@ -6026,29 +6214,6 @@ function hideRecommendedActions() {
   recommendedActionsEl.classList.add('hidden');
 }
 
-function createWebbrainPromotionIcon(actionId) {
-  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  icon.classList.add('recommended-action-icon');
-  icon.setAttribute('viewBox', '0 0 24 24');
-  icon.setAttribute('aria-hidden', 'true');
-  icon.setAttribute('focusable', 'false');
-
-  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  path.setAttribute('d', actionId === 'post-webbrain-linkedin'
-    ? 'M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337 7.433a2.062 2.062 0 1 1 0-4.124 2.062 2.062 0 0 1 0 4.124zM7.119 20.452H3.555V9H7.12v11.452zM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0z'
-    : 'M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z');
-  icon.appendChild(path);
-  return icon;
-}
-
-function animateWebbrainPromotionOnce() {
-  if (webbrainPromotionHasAnimated || recommendedActionsCollapsed) return;
-  const promotionAction = recommendedActionsListEl?.querySelector('.recommended-action-chip-promotion');
-  if (!promotionAction) return;
-  promotionAction.classList.add('recommended-action-chip-promotion-enter');
-  webbrainPromotionHasAnimated = true;
-}
-
 function updateRecommendedActionsCollapsedState() {
   if (!recommendedActionsEl) return;
   recommendedActionsEl.classList.toggle('collapsed', recommendedActionsCollapsed);
@@ -6066,7 +6231,6 @@ function updateRecommendedActionsCollapsedState() {
 function setRecommendedActionsCollapsed(collapsed, { persist = true } = {}) {
   recommendedActionsCollapsed = Boolean(collapsed);
   updateRecommendedActionsCollapsedState();
-  animateWebbrainPromotionOnce();
   if (persist) {
     void browser.storage.local.set({ [RECOMMENDED_ACTIONS_COLLAPSED_KEY]: recommendedActionsCollapsed }).catch(() => {});
   }
@@ -6096,6 +6260,54 @@ document.addEventListener('wb-locale-changed', () => {
   void refreshRecommendedActions();
 });
 
+function videoDownloadControl(button, options) {
+  const group = document.createElement('div');
+  group.className = 'recommended-video-download';
+  const select = document.createElement('select');
+  const label = t('sp.recommended.download_options');
+  select.title = label;
+  select.setAttribute('aria-label', label);
+  const placeholder = new Option(label, '');
+  placeholder.hidden = true;
+  select.appendChild(placeholder);
+  options.forEach((option, index) => select.add(new Option(option.label, String(index))));
+  select.addEventListener('change', () => {
+    const action = options[select.value];
+    select.value = '';
+    if (action && select.isConnected) void runRecommendedAction(action);
+  });
+  group.append(button, select);
+  return group;
+}
+
+function sharePageControl(button, options, sourceUrl = '') {
+  const group = document.createElement('div');
+  group.className = 'recommended-share-page';
+  const select = document.createElement('select');
+  const label = t('sp.recommended.share.options');
+  select.title = label;
+  select.setAttribute('aria-label', label);
+  const placeholder = new Option(label, '');
+  placeholder.hidden = true;
+  select.appendChild(placeholder);
+  const resolved = options.map((option) => (sourceUrl && !option.sourceUrl ? { ...option, sourceUrl } : option));
+  resolved.forEach((option, index) => select.add(new Option(option.optionLabel || option.label, String(index))));
+  select.addEventListener('change', () => {
+    const action = resolved[select.value];
+    select.value = '';
+    if (action && select.isConnected) void runRecommendedAction(action);
+  });
+  button.setAttribute('aria-haspopup', 'listbox');
+  button.addEventListener('click', () => {
+    select.focus();
+    try {
+      if (typeof select.showPicker === 'function') select.showPicker();
+    } catch { /* focus stays on the outlet picker when showPicker is unavailable */ }
+  });
+  group.append(button, select);
+  return group;
+}
+
 async function refreshRecommendedActions() {
   const requestId = ++recommendationsRequestId;
   if (!recommendedActionsEl || !recommendedActionsListEl || !shouldShowRecommendedActions({
@@ -6109,29 +6321,43 @@ async function refreshRecommendedActions() {
 
   const tabId = currentTabId;
   try {
-    const pageInfo = await sendToBackground('get_page_info', { tabId });
+    let pageInfo;
+    try {
+      pageInfo = await sendToBackground('get_page_info', { tabId });
+    } catch {
+      // PDF tabs answer get_page_info with nothing: Chrome shows the PDF in
+      // our own viewer page and Firefox's built-in pdf.js viewer blocks
+      // content scripts. Fall back to the tab URL and title when the URL
+      // itself identifies a paper page or PDF, so document contexts still
+      // get suggested actions.
+      const tab = await browser.tabs.get(tabId);
+      if (!isDocumentTabUrl(tab?.url || '')) throw new Error('no page info');
+      pageInfo = { url: tab.url, title: tab.title || '' };
+    }
     if (requestId !== recommendationsRequestId || currentTabId !== tabId || isProcessing) return;
     const sourceUrl = typeof pageInfo?.url === 'string' ? pageInfo.url : '';
-    const webbrainPromotionVariant = Math.random() < 0.5 ? 'linkedin' : 'x';
-    const actions = buildRecommendedActions(pageInfo, { max: 4, webbrainPromotionVariant });
+    const maxActions = recommendedActionLimit(sourceUrl);
+    const actions = buildRecommendedActions(pageInfo, { max: maxActions });
+    const videoOptionsAvailable = actions.some(action => action.videoOptions)
+      && await sendToBackground('video_download_options_available', { tabId }).catch(() => false);
+    if (requestId !== recommendationsRequestId || currentTabId !== tabId || isProcessing) return;
     recommendedActionsListEl.replaceChildren();
-    actions.forEach((action) => {
+    appendRecommendations(recommendedActionsListEl, actions, (action) => {
       const actionForClick = sourceUrl ? { ...action, sourceUrl } : action;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'recommended-action-chip';
       btn.textContent = action.label;
       btn.dataset.actionId = action.id;
-      if (WEBBRAIN_PROMOTION_ACTION_IDS.has(action.id)) {
-        btn.classList.add('recommended-action-chip-promotion');
-        btn.prepend(createWebbrainPromotionIcon(action.id));
+      if (action.shareOptions?.length) {
+        return sharePageControl(btn, action.shareOptions, sourceUrl);
       }
       btn.dataset.prompt = action.prompt;
       btn.addEventListener('click', () => runRecommendedAction(actionForClick));
-      recommendedActionsListEl.appendChild(btn);
+      return videoOptionsAvailable === true && action.videoOptions
+        ? videoDownloadControl(btn, action.videoOptions) : btn;
     });
     recommendedActionsEl.classList.toggle('hidden', actions.length === 0);
-    animateWebbrainPromotionOnce();
   } catch {
     if (requestId === recommendationsRequestId) hideRecommendedActions();
   }
@@ -6326,7 +6552,7 @@ function rebindClarifyCards() {
     // the card. Skip permission/form-submit cards (they never auto-timeout).
     if (card.dataset.permission === '1' || card.dataset.submitConfirmation === '1'
       || card.dataset.recipientConfirmation === '1' || card.dataset.mutationConfirmation === '1'
-      || card.dataset.videoLengthConfirmation === '1' || card.dataset.downloadReadConfirmation === '1') return;
+      || card.dataset.modeConfirmation === '1' || card.dataset.videoLengthConfirmation === '1' || card.dataset.downloadReadConfirmation === '1') return;
     const deadlineTs = Number(card.dataset.deadlineTs);
     if (!Number.isFinite(deadlineTs) || deadlineTs <= 0) return;
     const firstOption = card.dataset.firstOption
@@ -7377,12 +7603,15 @@ window.addEventListener('focus', () => { void quotaController.refreshAll(); });
 document.addEventListener('wb-locale-changed', () => quotaController.restore(messagesEl, true));
 document.addEventListener('visibilitychange', () => { if (!document.hidden) void quotaController.refreshAll(); });
 
-function renderReturnedQuota(assistant, response) {
+function renderReturnedQuota(assistant, response, options = {}) {
   const text = assistant?.querySelector('.message-text');
   const quota = response?.quota || [...(response?.updates || [])].reverse().find(update => update?.data?.quota)?.data.quota;
   if (!text || !quota) return false;
   return renderSubscribeError(text, response.content || '', assistant.dataset.runMode, quota,
-    Object.hasOwn(response, 'submittedTurnDurable') ? { submittedTurnDurable: response.submittedTurnDurable } : {});
+    {
+      ...(Object.hasOwn(response, 'submittedTurnDurable') ? { submittedTurnDurable: response.submittedTurnDurable } : {}),
+      restored: options.restored === true,
+    });
 }
 
 function rebindSubscribeButtons() {
@@ -7714,6 +7943,7 @@ function renderAgentErrorUpdate(data, tabId = currentTabId, requestId = '', opti
     retryPayload: isTabAbortRequested(tabId) ? null : active.retryPayload,
     subscribeResumeMode: active.retryPayload?.mode,
     quota: data?.quota,
+    quotaRestored: options.restored === true,
     costAllowanceResume: {
       submittedTurnDurable: options.submittedTurnDurable,
       retryPayload: active.retryPayload,
@@ -7820,7 +8050,9 @@ function reconcileFailureRecoveryCards(tabId, pending, assistantEl = currentAssi
     if (!sameTabId(card.dataset.tabId, tabId) || card.dataset.recoveryChosen === 'true') continue;
     card.dataset.recoveryCurrent = card.dataset.recoveryId === currentId ? 'true' : 'false';
     if (card.dataset.recoveryCurrent === 'false') {
-      card.querySelector('.failure-recovery-status').textContent = 'This recovery option is no longer available.';
+      // Billing notices contain diagnostics only and have no retry status.
+      const status = card.querySelector('.failure-recovery-status');
+      if (status) status.textContent = 'This recovery option is no longer available.';
     }
   }
   if (currentId) renderFailureRecoveryCard(assistantEl, pending, { tabId, requestId });
@@ -7840,6 +8072,9 @@ function rebindFailureRecoveryCards() {
 }
 
 function rebindRestoredMessageControls() {
+  // Saved controls carry no authority. applyActiveRunState rebuilds them.
+  messagesEl.querySelectorAll('.guard-supervision-actions').forEach(actions => actions.remove());
+  enhanceFlashcards(messagesEl);
   void restoreGeneratedMedia(messagesEl, t);
   restoreStagedScreenshotAttachments();
   rebindCopyButtons();
@@ -7872,6 +8107,7 @@ function setProviderPickerOpen(open) {
   providerPickerMenu.classList.toggle('hidden', !open);
   providerPickerBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
   if (open) {
+    void showCompassPickerQuota(webbrainCloudDeviceGuid, { maxAgeMs: 0 });
     const selected = getProviderPickerOptions().find((btn) => btn.getAttribute('aria-selected') === 'true')
       || getProviderPickerOptions()[0];
     setPickerMenuHighlight(providerPickerMenu, selected, { instant: true });
@@ -8025,6 +8261,7 @@ function syncProviderPickerButton() {
       btn.setAttribute('aria-selected', btn.dataset.value === id ? 'true' : 'false');
     });
   }
+  renderDecisionBackboneControl();
 }
 
 function appendProviderPickerGroup(label) {
@@ -8154,10 +8391,6 @@ function focusLanguagePickerByPrefix(key) {
   return !!match;
 }
 
-function languageFlagSrc(flagCode) {
-  return `../../icons/flags/${flagCode}.svg`;
-}
-
 function syncLanguagePicker() {
   if (!languageSelect) return;
   const code = languageSelect.value || getLocale();
@@ -8192,13 +8425,6 @@ function appendLanguagePickerOption(language) {
     .filter(Boolean)
     .map((part) => String(part).toLocaleLowerCase())
     .join('\n');
-
-  const flag = document.createElement('img');
-  flag.className = 'language-picker-option-flag';
-  flag.src = languageFlagSrc(language.flagCode);
-  flag.alt = '';
-  flag.setAttribute('aria-hidden', 'true');
-  btn.appendChild(flag);
 
   const copy = document.createElement('span');
   copy.className = 'language-picker-option-copy';
@@ -8255,6 +8481,76 @@ function initializeLanguagePicker() {
   syncLanguagePicker();
 }
 
+// Compass rows show the weekly cloud allowance left, so the service reads as
+// a service: sign up, watch the quota, no setup needed.
+let webbrainCloudDeviceGuid = '';
+
+function applyCompassPickerQuota(left) {
+  if (!providerSelect) return;
+  const meta = t('sp.providers.compass_left', { pct: left });
+  for (const id of ['webbrain_cloud', 'webbrain_cloud_max']) {
+    const label = providerPickerLabelById.get(id);
+    const option = Array.from(providerSelect.options).find(o => o.value === id);
+    if (option && label) option.textContent = `${label} — ${meta}`;
+    const metaEl = providerPickerMenu?.querySelector(`.provider-picker-option[data-value="${id}"] .provider-picker-option-meta`);
+    if (metaEl) metaEl.textContent = meta;
+  }
+}
+
+function compassPickerQuotaFromUsage(usage) {
+  const base = Number(usage.weekly_limit_usd) || Number(usage.base_weekly_allowance_usd) || 0;
+  const promoLeft = Math.max(0, Number(usage.promotional_balance_usd) || 0);
+  const promoSpent = Math.max(0, Number(usage.promotional_spent_usd) || 0);
+  const capacity = base + promoLeft + promoSpent;
+  if (!(capacity > 0)) return null;
+  const baseSpent = Math.min(base, Math.max(0, (Number(usage.weekly_used_usd) || 0) - promoSpent));
+  return Math.max(0, Math.min(100, Math.round(((base - baseSpent + promoLeft) / capacity) * 100)));
+}
+
+// maxAgeMs 0 revalidates, so opening the list after a run cannot keep showing
+// allowance that run already spent. The generation is read before the request
+// and checked when it lands, so a read started before a 402 cannot undo it.
+let compassPickerQuotaGeneration = 0;
+
+async function showCompassPickerQuota(deviceGuid, { maxAgeMs = 60000 } = {}) {
+  if (!deviceGuid || !providerSelect) return;
+  webbrainCloudDeviceGuid = deviceGuid;
+  try {
+    const cached = showCompassPickerQuota._cache;
+    const left = cached?.deviceGuid === deviceGuid && Date.now() - cached.fetchedAt < maxAgeMs ? cached.left : null;
+    if (left != null) { applyCompassPickerQuota(left); return; }
+    const pending = showCompassPickerQuota._inflight;
+    if (pending?.deviceGuid === deviceGuid) { await pending.promise; return; }
+    const generation = compassPickerQuotaGeneration;
+    const promise = (async () => {
+      const response = await fetch('https://api.webbrain.one/usage', {
+        headers: { 'X-WebBrain-Device-Id': deviceGuid, 'X-WebBrain-Client': 'extension' },
+        cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) return;
+      const nextLeft = compassPickerQuotaFromUsage(await response.json());
+      if (nextLeft == null || generation !== compassPickerQuotaGeneration) return;
+      showCompassPickerQuota._cache = { deviceGuid, left: nextLeft, fetchedAt: Date.now() };
+      applyCompassPickerQuota(nextLeft);
+    })();
+    showCompassPickerQuota._inflight = { deviceGuid, promise };
+    try { await promise; } finally {
+      if (showCompassPickerQuota._inflight?.promise === promise) showCompassPickerQuota._inflight = null;
+    }
+  } catch { /* an unavailable report keeps the plain "No setup required" row */ }
+}
+
+// A 402 is authoritative for the free tier, so the list must not keep the
+// percentage it read before the run. Reports already in flight started before
+// the failure, so they are dropped and the next read revalidates for the reset.
+function noteCompassPickerQuotaExhausted() {
+  compassPickerQuotaGeneration += 1;
+  showCompassPickerQuota._inflight = null;
+  applyCompassPickerQuota(0);
+  const cached = showCompassPickerQuota._cache;
+  if (cached) cached.fetchedAt = 0;
+}
+
 async function loadProviders() {
   try {
     const res = await sendToBackground('get_providers', { includeSidepanelOnly: true });
@@ -8298,7 +8594,7 @@ async function loadProviders() {
 }
 
 async function openProvidersSettingsPage() {
-  const url = browser.runtime.getURL('src/ui/providers.html#llm');
+  const url = browser.runtime.getURL('src/ui/settings.html#llm');
   try {
     await browser.tabs.create({ url });
   } catch {
@@ -8392,7 +8688,9 @@ function getSlashAutocompleteContext() {
   const selectedGroups = new Set();
   for (const token of tokens) {
     if (!token.startsWith('--') || token === '--') return null;
-    const option = slashCommandOptions(command).find((candidate) => candidate.value === token.toLowerCase());
+    const flag = token.toLowerCase();
+    const optionValue = command.optionAliases?.[flag] || flag;
+    const option = slashCommandOptions(command).find((candidate) => candidate.value === optionValue);
     if (!option || !slashOptionIsAvailable(option, selected, selectedGroups) || option.takesRemainder) return null;
     selected.add(option.value);
     if (option.exclusiveGroup) selectedGroups.add(option.exclusiveGroup);
@@ -8919,6 +9217,7 @@ function bindScreenshotSaveButton(btn) {
 
 function rebindScreenshotSaveButtons(root = document) {
   root.querySelectorAll?.('.screenshot-save-btn').forEach(bindScreenshotSaveButton);
+  bindScreenshotMarkup(root);
 }
 
 function addScreenshotResultMessage(dataUrl, options = {}) {
@@ -8960,12 +9259,13 @@ function resolvePendingPermissionPromptsForTab(tabId) {
   return resolved;
 }
 
-async function importConfigurationJson(json, tabId) {
+async function importConfigurationJson(json, tabId, { replace = false } = {}) {
   try {
-    const res = await sendToBackground('import_config', { json });
+    const res = await sendToBackground('import_config', { json, replace });
     await loadProviders();
     if (currentTabId === tabId) {
-      addPersistentSlashMessage(t('sp.import_config.done', { count: res?.settingCount || 0 }));
+      const replaced = (res?.mode || (replace ? 'replace' : 'merge')) === 'replace';
+      addPersistentSlashMessage(t(replaced ? 'sp.import_config.done' : 'sp.import_config.merged', { count: res?.settingCount || 0 }));
     }
   } catch (error) {
     if (currentTabId === tabId) {
@@ -8974,7 +9274,7 @@ async function importConfigurationJson(json, tabId) {
   }
 }
 
-function requestConfigurationFile(tabId) {
+function requestConfigurationFile(tabId, { replace = false } = {}) {
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = '.json,application/json';
@@ -8982,7 +9282,7 @@ function requestConfigurationFile(tabId) {
     const file = input.files?.[0];
     if (!file) return;
     file.text()
-      .then((json) => importConfigurationJson(json, tabId))
+      .then((json) => importConfigurationJson(json, tabId, { replace }))
       .catch((error) => {
         if (currentTabId === tabId) {
           addPersistentSlashMessage(t('sp.import_config.error', { error: error?.message || 'file read failed' }));
@@ -9088,6 +9388,30 @@ async function parseSlashCommands(text, tabId = currentTabId, options = {}) {
 
   if (action === 'help') {
     addPersistentSlashMessage(systemHtml(buildSlashCommandDetailHtml(command)));
+    return '';
+  }
+
+  if (command.value === '/prompts') {
+    const active = () => tabSwitchTransitionId == null && sameTabId(tabId, currentTabId) && sameTabId(tabId, renderedTabId);
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!active()) return '';
+    if (!tab || tab.incognito !== false) {
+      showComposerToast(t('sp.prompts.private'));
+      return '';
+    }
+    await openPromptLibrary({
+      active, query: payload, toast: message => showComposerToast(message),
+      isCommand: value => value.trimStart().startsWith('/') || !!parseTrailingRunCaptureDirective(value),
+      insert(value) {
+        if (!active() || inputEl.value || isProcessing) return false;
+        resetComposerHistoryNavigation(tabId);
+        inputEl.value = value;
+        inputEl.setSelectionRange(value.length, value.length);
+        inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+        inputEl.focus();
+        return true;
+      },
+    });
     return '';
   }
 
@@ -9364,12 +9688,12 @@ async function parseSlashCommands(text, tabId = currentTabId, options = {}) {
   }
 
   if (command.value === '/import' && action === 'file') {
-    requestConfigurationFile(tabId);
+    requestConfigurationFile(tabId, { replace: optionValues.has('--replace') });
     return '';
   }
 
   if (command.value === '/import' && action === 'json') {
-    await importConfigurationJson(payload, tabId);
+    await importConfigurationJson(payload, tabId, { replace: optionValues.has('--replace') });
     return '';
   }
 
@@ -9664,6 +9988,11 @@ async function sendMessage(extraChatParams = {}) {
         || !sameTabId(currentTabId, claimedContextMenuTabId)
         || !sameTabId(renderedTabId, claimedContextMenuTabId))) {
     await releaseOwnedContextMenuClaim();
+    return false;
+  }
+  // Steering a running task reuses consent granted when the run started.
+  if (!isProcessing && !(await ensureSafariRunConsent())) {
+    await releaseOwnedContextMenuClaim({ reason: 'consent-declined', retryAfterMs: 1_000 });
     return false;
   }
   stopListening();
@@ -9973,6 +10302,7 @@ async function sendMessage(extraChatParams = {}) {
       apiMutationsAllowed: apiMutationsAllowedForSend,
       foreground: foregroundForSend,
       ...(isStandaloneWindow ? { standaloneChat: true } : {}),
+      ...(isTabChat ? { standaloneWebTools: true } : {}),
       ...(runCaptureDirective ? {
         runCapture: {
           kind: runCaptureDirective.kind,
@@ -10069,7 +10399,7 @@ async function sendMessage(extraChatParams = {}) {
         }
         addMessageCopyButton(assistantEl);
       } else if (textEl && (getStreamedAssistantText(textEl) === String(res.content)
-          || (textEl.dataset.responseIncomplete === 'true' && isSuccessfulAskCompletion(modeForSend, res)))) {
+          || (textEl.dataset.responseIncomplete === 'true' && (res.askOutcome || isSuccessfulAskCompletion(modeForSend, res))))) {
         renderAssistantTextUpdate(assistantEl, res.content);
       } else if (textEl && !textEl.textContent.trim()) {
         if (!renderCostAllowanceError(textEl, res.content, modeForSend, {
@@ -10184,6 +10514,108 @@ browser.runtime.onMessage.addListener((msg) => {
   showComposerToast(t('sp.memory.remembered'), { duration: 3200, effect: 'memory' });
 });
 
+function focusComposerFromHandoff() {
+  if (!inputEl) return;
+  const focusNow = () => {
+    if (!inputEl || inputEl.disabled || document.visibilityState === 'hidden') return;
+    try { window.focus(); } catch { /* ignore */ }
+    inputEl.focus();
+    const end = inputEl.value.length;
+    try { inputEl.setSelectionRange(end, end); } catch { /* ignore */ }
+  };
+  focusNow();
+  requestAnimationFrame(focusNow);
+  setTimeout(focusNow, 120);
+}
+
+const consumedOverlayHandoffIds = new Set();
+
+function applyOverlaySidePanelHandoff(handoff, tabId = currentTabId) {
+  if (!handoff || typeof handoff !== 'object' || !inputEl) return false;
+  const handoffId = String(handoff.id || '');
+  if (handoffId && consumedOverlayHandoffIds.has(handoffId)) return false;
+  if (handoffId) {
+    consumedOverlayHandoffIds.add(handoffId);
+    if (consumedOverlayHandoffIds.size > 60) {
+      const first = consumedOverlayHandoffIds.values().next().value;
+      if (first !== undefined) consumedOverlayHandoffIds.delete(first);
+    }
+  }
+  if (tabId != null && !sameTabId(currentTabId, tabId)) return false;
+
+  const commandText = typeof handoff.commandText === 'string' ? handoff.commandText.trim() : '';
+  const draftText = typeof handoff.draftText === 'string' ? handoff.draftText : '';
+
+  if (commandText && handoff.autoSubmit === true) {
+    resetComposerHistoryNavigation(currentTabId);
+    inputEl.value = commandText;
+    autoResizeInput();
+    syncSendButtonState();
+    hideSlashCommandAutocomplete();
+    const runCommand = async () => {
+      if ((tabId != null && !sameTabId(currentTabId, tabId)) || !inputEl || inputEl.disabled) return;
+      try {
+        await sendMessage();
+      } finally {
+        const ae = document.activeElement;
+        const insideOtherField = ae
+          && ae !== inputEl
+          && ae !== document.body
+          && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName);
+        if (!insideOtherField) focusComposerFromHandoff();
+      }
+    };
+    setTimeout(() => { void runCommand(); }, 40);
+    return true;
+  }
+
+  if (commandText) {
+    resetComposerHistoryNavigation(currentTabId);
+    inputEl.value = commandText;
+    autoResizeInput();
+    syncSendButtonState();
+    hideSlashCommandAutocomplete();
+    focusComposerFromHandoff();
+    return true;
+  }
+
+  if (draftText) {
+    resetComposerHistoryNavigation(currentTabId);
+    inputEl.value = draftText;
+    autoResizeInput();
+    syncSendButtonState();
+    focusComposerFromHandoff();
+    if (draftText.trimStart().startsWith('/')) {
+      updateSlashCommandAutocomplete();
+      setTimeout(() => {
+        if (inputEl && inputEl.value.trimStart().startsWith('/')) {
+          updateSlashCommandAutocomplete();
+        }
+      }, 130);
+    }
+    return true;
+  }
+
+  focusComposerFromHandoff();
+  return true;
+}
+
+browser.runtime.onMessage.addListener((msg) => {
+  if (msg?.target !== 'sidepanel' || !['focus_composer', 'start_dictation', 'overlay_handoff'].includes(msg.action)) return;
+  if (msg.tabId != null && !sameTabId(currentTabId, msg.tabId)) return;
+  if (Array.isArray(msg.overlayTurns) && msg.overlayTurns.length) {
+    hydrateOverlayTurnsIntoPanel(msg.overlayTurns);
+  }
+  if (msg.action === 'overlay_handoff' && msg.handoff) {
+    applyOverlaySidePanelHandoff(msg.handoff, msg.tabId);
+    return;
+  }
+  focusComposerFromHandoff();
+  if (msg.action === 'start_dictation' && document.visibilityState !== 'hidden') {
+    setTimeout(() => { dictation?.toggle?.(); }, 120);
+  }
+});
+
 browser.runtime.onMessage.addListener((msg) => {
   if (msg?.target !== 'sidepanel' || msg.action !== 'context_menu_prompt') return;
   acceptContextMenuPrompt(msg.prompt || msg);
@@ -10197,6 +10629,16 @@ browser.runtime.onMessage.addListener((msg) => {
 const shortcutWindowIdPromise = browser.windows.getCurrent()
   .then(windowInfo => Number.isInteger(windowInfo?.id) ? windowInfo.id : null)
   .catch(() => null);
+// Tell the background while this sidebar is showing, so closing it can hand a still-running
+// in-page overlay run back to the page's Thinking Capsule.
+if (!isBtwWindow && !isTabChat) {
+  shortcutWindowIdPromise.then((windowId) => {
+    if (windowId == null) return;
+    try {
+      browser.runtime.connect({ name: 'wb-sidebar-overlay-presence' }).postMessage({ windowId });
+    } catch { /* background unavailable; the page keeps its own Stop pill */ }
+  });
+}
 browser.storage.onChanged.addListener(async (changes, areaName) => {
   if (areaName !== 'local' || !changes[SHORTCUT_COMMAND_STORAGE_KEY]?.newValue) return;
   const windowId = await shortcutWindowIdPromise;
@@ -10385,6 +10827,9 @@ function expirePlanReviewCards({
       if (isPlanReviewTimeoutTerminal(textEl.textContent)) {
         textEl.replaceChildren(historyNote);
         assistantEl.querySelector('.msg-copy-btn')?.remove();
+        assistantEl.querySelector('.msg-share-btn')?.remove();
+        assistantEl.querySelector('.pa-evidence')?.remove();
+        assistantEl.querySelector('.message-actions')?.remove();
       } else {
         // Anything already streamed before the plan card is real output; keep it.
         textEl.appendChild(historyNote);
@@ -10602,8 +11047,8 @@ function handleAgentUpdateMessage(msg) {
       showInspectionBanner(data.name);
       if (currentAssistantEl) {
         clearTransientAssistantTextForToolCall();
-        if (verboseMode) appendVerboseToolCall(data.name, data.args);
-        else appendCompactStep(data.name, data.args);
+        if (verboseMode) appendVerboseToolCall(data.name, data.args, data.callId || '', data.parallel === true);
+        else appendCompactStep(data.name, data.args, data.callId || '', data.parallel === true);
       }
       scrollToBottom();
       break;
@@ -10611,7 +11056,7 @@ function handleAgentUpdateMessage(msg) {
     case 'tool_progress':
       if (data?.message) showActivity(data.message);
       if (currentAssistantEl && data?.message) {
-        updateActiveToolProgress(data.name, data.message);
+        updateActiveToolProgress(data.name, data.message, data.callId || '');
       }
       scrollToBottom();
       break;
@@ -10630,10 +11075,19 @@ function handleAgentUpdateMessage(msg) {
           void appendGeneratedMedia(currentAssistantEl.querySelector('.message-content'), data.result, t);
           schedulePersist();
         }
-        if (verboseMode) appendVerboseToolResult(data.name, data.result);
-        else markLastStepDone(data.name, data.result);
+        if (verboseMode) appendVerboseToolResult(data.name, data.result, data.callId || '');
+        else markLastStepDone(data.name, data.result, data.callId || '');
       }
       scrollToBottom();
+      break;
+
+    case 'guard_supervision_notice':
+      renderGuardSupervisionNotice(eventAssistantEl || currentAssistantEl, data, msg);
+      break;
+
+    case 'guard_supervision_resolved':
+      resolveGuardSupervisionChoice((eventAssistantEl || currentAssistantEl)?.querySelector('.guard-supervision-notice'),
+        data?.choiceId, data?.decision);
       break;
 
     case 'run_capture_warning':
@@ -10681,14 +11135,14 @@ function handleAgentUpdateMessage(msg) {
     case 'quota': {
       const target = eventAssistantEl || currentAssistantEl;
       const text = target?.querySelector('.message-text');
-      if (text) renderSubscribeError(text, '', '', data.quota);
+      if (text) renderSubscribeError(text, '', '', data.quota, { restored: msg.restored === true });
       break;
     }
 
     case 'error':
       hideActivity();
       if (currentAssistantEl) markLastStepFailed();
-      renderAgentErrorUpdate(data, currentTabId, msg.requestId);
+      renderAgentErrorUpdate(data, currentTabId, msg.requestId, { restored: msg.restored === true });
       break;
 
     case 'failure_recovery':
@@ -10761,7 +11215,9 @@ function handleAgentUpdateMessage(msg) {
       if (data?.quota) {
         const target = eventAssistantEl || currentAssistantEl;
         const text = target?.querySelector('.message-text');
-        if (text) renderSubscribeError(text, data.finalContent, '', data.quota, { submittedTurnDurable: data.submittedTurnDurable });
+        if (text) renderSubscribeError(text, data.finalContent, '', data.quota, {
+          submittedTurnDurable: data.submittedTurnDurable, restored: msg.restored === true,
+        });
       }
       showActivity(t('tool.done'));
       setMessageCreatedAt(eventAssistantEl || currentAssistantEl, data?.endedAt, { replace: true });
@@ -10782,6 +11238,8 @@ function handleAgentUpdateMessage(msg) {
       // permission card on screen when Stop was pressed, say) closes with it.
       // A scheduled task's cards belong to that task.
       invalidateUnresolvedClarifyCards(eventAssistantEl || currentAssistantEl, '', { keepScheduled: true });
+      const guardNotice = (eventAssistantEl || currentAssistantEl)?.querySelector('.guard-supervision-notice');
+      if (guardNotice?.dataset?.guardChoiceId) resolveGuardSupervisionChoice(guardNotice, guardNotice.dataset.guardChoiceId, 'expired');
       const suppressTimedOutPlanTerminal = !!(eventAssistantEl || currentAssistantEl)
         ?.querySelector('.plan-review-expired')
         && isPlanReviewTimeoutTerminal(data?.finalContent);
@@ -10802,7 +11260,7 @@ function handleAgentUpdateMessage(msg) {
           }
           addMessageCopyButton(currentAssistantEl);
         } else if (textEl && (hasStreamedText
-            || (data.status === 'completed' && textEl.dataset.responseIncomplete === 'true'))) {
+            || ((data.status === 'completed' || data.askOutcome) && textEl.dataset.responseIncomplete === 'true'))) {
           // Background/restored runs do not necessarily reach the local
           // sendRunWithReconnect response handler. Finalize their lightweight
           // live Markdown here, cancelling any queued frame and enabling the
@@ -11003,7 +11461,7 @@ function renderClarifyCard(data) {
     ? 'scheduled_clarification'
     : data.workflowHealing || data.pendingReconciliation === true || data.recipientConfirmation
       || data.mutationConfirmation || data.unverifiedStepConfirmation || data.videoLengthConfirmation
-      || data.downloadReadConfirmation
+      || data.downloadReadConfirmation || data.modeConfirmation
       ? ''
       : data.submitConfirmation
         ? 'form_confirmation'
@@ -11048,6 +11506,32 @@ function renderClarifyCard(data) {
   if (data.pendingReconciliation === true) qEl.style.whiteSpace = 'pre-wrap';
   qEl.textContent = String(data.question || '').slice(0, data.pendingReconciliation === true ? 6000 : 600);
   card.appendChild(qEl);
+
+  if (data.modeConfirmation === 'act' || data.modeConfirmation === 'dev') {
+    card.dataset.modeConfirmation = '1';
+    qEl.textContent = t(`sp.mode.${data.modeConfirmation}.confirm`);
+    qEl.style.whiteSpace = 'pre-wrap';
+    const optionsEl = document.createElement('div');
+    optionsEl.className = 'clarify-options';
+    for (const mode of ['ask', data.modeConfirmation]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'clarify-option';
+      button.textContent = t(`sp.mode.${mode}`);
+      button.title = t(`sp.mode.${mode}.title`);
+      button.dataset.value = mode;
+      button.addEventListener('click', () => {
+        card.dataset.answerLabel = button.textContent;
+        submitClarify(card, tabId, clarifyId, mode, 'option');
+      });
+      optionsEl.appendChild(button);
+    }
+    numberClarifyOptions(optionsEl);
+    card.appendChild(optionsEl);
+    content.appendChild(card);
+    scrollToBottom({ force: true });
+    return;
+  }
 
   if (data.workflowHealing) {
     card.dataset.workflowHealing = '1';
@@ -11207,8 +11691,8 @@ function renderClarifyCard(data) {
     const confirmation = data.mutationConfirmation || {};
     const host = String(confirmation.host || '').slice(0, 300) || 'this site';
     qEl.textContent = t('sp.delete.question', { host });
-    const reasonKey = { not_requested: 'sp.delete.reason_not_requested', not_named: 'sp.delete.reason_not_named' }[confirmation.reason]
-      || 'sp.delete.reason_unverified';
+    const reasonKey = { not_requested: 'sp.delete.reason_not_requested', not_named: 'sp.delete.reason_not_named',
+      repeat: 'sp.delete.reason_repeat' }[confirmation.reason] || 'sp.delete.reason_unverified';
     const reasonEl = document.createElement('div');
     reasonEl.className = 'clarify-reason';
     reasonEl.textContent = t(reasonKey);
@@ -11333,24 +11817,30 @@ function renderClarifyCard(data) {
   // (textContent, never markup). Fixed choices return stable values
   // ('once'/'deny') with no free-text input, so nothing is parsed. A quality
   // check's card counts down to the answer the user's timeout setting
-  // picks; a hard check's card has no countdown.
+  // picks; a hard check's card has no countdown. The sign-in password card
+  // ('type', credential-not-provided) shows the text it would type masked
+  // ('masked'), or none of it with strict secret handling ('hidden'), and
+  // answers "Type it" / "Don't type it".
   if (data.unverifiedStepConfirmation) {
     card.dataset.unverifiedStepConfirmation = '1';
     const step = data.unverifiedStepConfirmation || {};
     const stepHost = String(step.host || '').slice(0, 300) || 'this site';
-    const stepAction = ['commit', 'submit', 'publish', 'click'].includes(step.action) ? step.action : 'submit';
+    const stepAction = ['commit', 'submit', 'publish', 'click', 'type', 'delete', 'send'].includes(step.action) ? step.action : 'submit';
     qEl.textContent = t(`sp.unverified.question.${stepAction}`, { host: stepHost });
     const stepReason = ['editor_unverified', 'draft_unverified', 'draft_unobserved',
-      'submit_unclear', 'target_unresolved', 'repeat_unverified'].includes(step.reason) ? step.reason : 'step_unverified';
+      'submit_unclear', 'target_unresolved', 'repeat_unverified', 'credential_not_provided',
+      'delete_unbound', 'prior_submission_unreconciled', 'recipient_unreadable'].includes(step.reason)
+      ? step.reason : 'step_unverified';
     const reasonEl = document.createElement('div');
     reasonEl.className = 'clarify-reason';
     reasonEl.textContent = t(`sp.unverified.reason.${stepReason}`);
     card.appendChild(reasonEl);
-    const stepText = String(step.content || '').slice(0, 1501);
-    const stepLabel = ['editor', 'composer'].includes(step.contentLabel) ? step.contentLabel : 'page';
+    const stepLabel = ['editor', 'composer', 'masked', 'hidden', 'request'].includes(step.contentLabel) ? step.contentLabel : 'page';
+    const stepText = stepLabel === 'hidden' ? '' : String(step.content || '').slice(0, 1501);
     const labelEl = document.createElement('div');
     labelEl.className = 'clarify-reason';
-    labelEl.textContent = stepText ? t(`sp.unverified.content.${stepLabel}`) : t('sp.unverified.check_page');
+    labelEl.textContent = stepLabel === 'hidden' ? t('sp.unverified.content.hidden')
+      : stepText ? t(`sp.unverified.content.${stepLabel}`) : t('sp.unverified.check_page');
     card.appendChild(labelEl);
     if (stepText) {
       const textEl = document.createElement('div');
@@ -11360,7 +11850,14 @@ function renderClarifyCard(data) {
     }
     const optionsEl = document.createElement('div');
     optionsEl.className = 'clarify-options';
-    for (const [value, label] of [['once', t('sp.unverified.go_ahead')], ['deny', t('sp.unverified.dont')]]) {
+    // A Delete control's card (deletion-guard-refusal) answers with the
+    // deletion card's own buttons.
+    const stepButtons = stepAction === 'type'
+      ? [['once', t('sp.unverified.type_it')], ['deny', t('sp.unverified.dont_type')]]
+      : stepAction === 'delete'
+        ? [['once', t('sp.delete.delete')], ['deny', t('sp.delete.dont_delete')]]
+        : [['once', t('sp.unverified.go_ahead')], ['deny', t('sp.unverified.dont')]];
+    for (const [value, label] of stepButtons) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'clarify-option';
@@ -11720,7 +12217,7 @@ function lockClarifyCardFromAuto(data) {
     const unverifiedStep = card.dataset.unverifiedStepConfirmation === '1';
     if (card.dataset.permission === '1' || card.dataset.submitConfirmation === '1'
       || card.dataset.recipientConfirmation === '1' || card.dataset.mutationConfirmation === '1'
-      || card.dataset.videoLengthConfirmation === '1' || card.dataset.downloadReadConfirmation === '1') return;
+      || card.dataset.modeConfirmation === '1' || card.dataset.videoLengthConfirmation === '1' || card.dataset.downloadReadConfirmation === '1') return;
     clearClarifyCountdown(card);
     card.classList.add('clarify-answered');
     for (const el of card.querySelectorAll('button, input')) {
@@ -12267,9 +12764,12 @@ function getOrCreateStepsContainer(assistantEl = currentAssistantEl) {
   return container;
 }
 
-function findLastActiveCompactStep(toolName = '') {
+function findLastActiveCompactStep(toolName = '', callId = '') {
   if (!currentAssistantEl) return null;
   const activeSteps = [...currentAssistantEl.querySelectorAll('.steps-container .step-item.active')];
+  if (callId) {
+    return activeSteps.find(step => step.dataset.callId === String(callId)) || null;
+  }
   if (toolName) {
     const matchingStep = activeSteps
       .slice()
@@ -12309,15 +12809,16 @@ function restoreStepFriendlyLabel(step) {
   step.dataset.labelSource = 'friendly';
 }
 
-function appendCompactStep(toolName, args) {
+function appendCompactStep(toolName, args, callId = '', parallel = false) {
   const container = getOrCreateStepsContainer();
   if (!container) return;
 
   // A previous call may live before an answered clarification boundary while
   // this call belongs to the new segment after it. Never leave the old spinner
-  // active merely because the timeline now has more than one steps container.
+  // active merely because the timeline now has more than one steps container,
+  // unless both calls belong to the same concurrent parallel span.
   const prev = findLastActiveCompactStep();
-  if (prev) {
+  if (prev && !(parallel && prev.dataset?.parallel === 'true')) {
     prev.classList.remove('active');
     prev.classList.add('done');
     const icon = prev.querySelector('.step-icon');
@@ -12360,6 +12861,8 @@ function appendCompactStep(toolName, args) {
   step.dataset.tool = toolName;
   step.dataset.args = safeLabelArgs(args);
   step.dataset.labelSource = 'friendly';
+  if (callId) step.dataset.callId = String(callId);
+  if (parallel) step.dataset.parallel = 'true';
 
   const icon = document.createElement('span');
   icon.className = 'step-icon spinning';
@@ -12387,28 +12890,29 @@ function appendCompactStep(toolName, args) {
   bindCompactStepDetailsToggle(toggle);
 }
 
-function updateActiveToolProgress(toolName, message) {
+function updateActiveToolProgress(toolName, message, callId = '') {
   if (!currentAssistantEl || !message) return;
   if (verboseMode) {
     const content = currentAssistantEl.querySelector('.message-content');
-    const active = Array.from(content?.querySelectorAll('.tool-call[data-awaiting-result="true"]') || [])
-      .reverse()
-      .find(el => !toolName || el.dataset.toolName === toolName);
+    const awaiting = Array.from(content?.querySelectorAll('.tool-call[data-awaiting-result="true"]') || []);
+    const active = callId
+      ? awaiting.find(el => el.dataset.callId === String(callId))
+      : awaiting.reverse().find(el => !toolName || el.dataset.toolName === toolName);
     const label = active?.querySelector('.tool-call-name');
     if (label) label.textContent = ` ${message}`;
     return;
   }
-  const active = findLastActiveCompactStep(toolName);
+  const active = findLastActiveCompactStep(toolName, callId);
   const label = active?.querySelector('.step-label');
   if (label) label.textContent = message;
   if (active) active.dataset.labelSource = 'progress';
 }
 
-function markLastStepDone(toolName, result) {
+function markLastStepDone(toolName, result, callId = '') {
   // A blocking clarify/confirmation tool emits its result only after its card
   // is answered. Settle that original pre-card step; do not create or search a
   // post-card container until a later tool_call actually starts there.
-  const active = findLastActiveCompactStep(toolName);
+  const active = findLastActiveCompactStep(toolName, callId);
   if (active) {
     active.classList.remove('active');
     active.classList.add('done');
@@ -12484,12 +12988,14 @@ function finalizeSteps(assistantEl = currentAssistantEl) {
   });
 }
 
-function appendVerboseToolCall(name, args) {
+function appendVerboseToolCall(name, args, callId = '', parallel = false) {
   if (!currentAssistantEl) return;
   const content = currentAssistantEl.querySelector('.message-content');
   if (!content) return;
   content.querySelectorAll('.tool-call[data-awaiting-result="true"]').forEach(tool => {
-    tool.dataset.awaitingResult = 'false';
+    if (!(parallel && tool.dataset?.parallel === 'true')) {
+      tool.dataset.awaitingResult = 'false';
+    }
   });
 
   if (name === 'done') {
@@ -12515,6 +13021,8 @@ function appendVerboseToolCall(name, args) {
   el.className = 'tool-call';
   el.dataset.toolName = name || '';
   el.dataset.awaitingResult = 'true';
+  if (callId) el.dataset.callId = String(callId);
+  if (parallel) el.dataset.parallel = 'true';
 
   const header = document.createElement('div');
   header.className = 'tool-call-header';
@@ -12535,13 +13043,15 @@ function appendVerboseToolCall(name, args) {
   content.insertBefore(el, textEl);
 }
 
-function appendVerboseToolResult(name, result) {
+function appendVerboseToolResult(name, result, callId = '') {
   if (!currentAssistantEl) return;
   const content = currentAssistantEl.querySelector('.message-content');
   const awaitingTools = content?.querySelectorAll('.tool-call[data-awaiting-result="true"]') || [];
-  const lastTool = Array.from(awaitingTools)
-    .reverse()
-    .find(tool => !name || tool.dataset.toolName === name);
+  const lastTool = callId
+    ? Array.from(awaitingTools).find(tool => tool.dataset.callId === String(callId))
+    : Array.from(awaitingTools)
+        .reverse()
+        .find(tool => !name || tool.dataset.toolName === name);
   if (!lastTool) return;
 
   const resultEl = document.createElement('div');
@@ -12883,6 +13393,8 @@ function openSubscribeUrl(url) {
 // caller can skip its normal markdown rendering. The URL is stashed on the
 // button's dataset so it survives chat-history restore (messagesEl.innerHTML),
 // where the click closure is lost and rebindSubscribeButtons re-attaches it.
+// `continuation.restored` marks `quota` as replayed from a stored run, which
+// proves a 402 happened, not that the allowance is spent now.
 function renderSubscribeError(textEl, content, resumeMode = '', quota = null, continuation = {}) {
   // An automatic send resumes in the mode its run was routed to.
   if (resumeMode === 'auto') resumeMode = '';
@@ -12893,6 +13405,8 @@ function renderSubscribeError(textEl, content, resumeMode = '', quota = null, co
   }
   if (!metadata && parsed?.action === 'subscribe') metadata = { code: 'webbrain_cloud_free_tier_exceeded', subscribe_url: parsed.url, usage: {} };
   if (metadata?.code === 'webbrain_cloud_free_tier_exceeded' && typeof quotaController !== 'undefined') {
+    // A replayed 402 can predate a weekly reset, so only a live one zeros the rows.
+    if (quota && continuation?.restored !== true) noteCompassPickerQuotaExhausted();
     let storedContext = {};
     try { storedContext = JSON.parse(textEl.dataset.quotaContext || '{}'); } catch {}
     return quotaController.mount(textEl, metadata, {
@@ -13381,7 +13895,7 @@ function selectedAssistantAnswer() {
   const endTextElement = assistantAnswerElementForSelectionNode(range.endContainer);
   const text = selectionTextFromRange(range) || String(range.toString?.() || '').trim();
   if (!selectionIsQuoteable({ startTextElement, endTextElement, text })) return null;
-  return { range, text };
+  return { range, text, assistantEl: startTextElement };
 }
 
 function ensureSelectionAskActionEl() {
@@ -13411,6 +13925,7 @@ function dismissSelectionAskAction() {
   }
   pendingAnswerSelection = null;
   selectionAskActionEl?.classList.add('hidden');
+  responseShareController?.hideSelection();
 }
 
 function positionSelectionAskAction(range) {
@@ -13468,6 +13983,7 @@ function showSelectionAskAction(selected) {
   if (!selected?.text || !ensureSelectionAskActionEl()) return;
   pendingAnswerSelection = {
     text: selected.text,
+    assistantEl: selected.assistantEl || null,
     range: typeof selected.range?.cloneRange === 'function'
       ? selected.range.cloneRange()
       : selected.range,
@@ -13475,6 +13991,7 @@ function showSelectionAskAction(selected) {
   applySelectionAskActionLabel();
   selectionAskActionEl.classList.remove('hidden');
   positionSelectionAskAction(pendingAnswerSelection.range);
+  responseShareController?.syncSelection(pendingAnswerSelection, selectionAskActionEl);
 }
 
 function scheduleSelectionAskActionRefresh() {
@@ -13491,6 +14008,7 @@ function scheduleSelectionAskActionRefresh() {
 
 function handleSelectionAskPointerDown(event) {
   if (selectionAskActionEl?.contains(event.target)) return;
+  if (event.target?.closest?.('#selection-share-action')) return;
   dismissSelectionAskAction();
 }
 
@@ -13588,7 +14106,8 @@ function addMessage(role, content, options = {}) {
     options.subscribeResumeMode,
     options.costAllowanceResume,
   )
-      && !renderSubscribeError(textEl, content, options.subscribeResumeMode, options.quota, options.costAllowanceResume)) {
+      && !renderSubscribeError(textEl, content, options.subscribeResumeMode, options.quota,
+        { ...options.costAllowanceResume, restored: options.quotaRestored === true })) {
     textEl.innerHTML = content ? formatMarkdown(content, { recoverNestedMarkdown: role === 'assistant' }) : '';
   }
 
@@ -13758,9 +14277,30 @@ function automaticContinuationMode() {
   return ['ask', 'act', 'dev'].includes(mode) ? { mode, ...(latest.autoRouted === 'true' ? { autoRouted: true } : {}) } : {};
 }
 
+// Safari gates every AI destination at the network boundary. Approve the
+// active provider's destination before a run so Ask and Act both start
+// without a round trip through Settings; other origins still surface the
+// consent error mid-run and are reviewable under Advanced.
+async function ensureSafariRunConsent() {
+  if (!isSafariWebExtension()) return true;
+  let recipient;
+  try {
+    const res = await sendToBackground('safari_active_recipient', {});
+    if (!res?.ok) return true; // The provider error surfaces with the run itself.
+    recipient = res.recipient;
+  } catch { return true; }
+  if (!recipient || hasSafariAIConsent(recipient.origin)) return true;
+  const allowed = await confirmSafariRecipient(recipient);
+  if (!allowed) {
+    showComposerToast(`Run not started. WebBrain needs your permission to send data to ${recipient.origin}.`, { duration: 8000 });
+  }
+  return allowed;
+}
+
 async function continueAgent(options = {}) {
   if (isStandaloneWindow) options = { ...options, mode: 'ask' };
   if (isProcessing) return false;
+  if (!(await ensureSafariRunConsent())) return false;
   const tabId = currentTabId;
   // A run WebBrain routed to Ask is routed again when continued, so it can
   // still hand itself to Act; any other run keeps its mode.
@@ -13805,7 +14345,9 @@ async function continueAgent(options = {}) {
       requestId,
       mode: modeForSend,
       foreground: foregroundForSend,
-      ...(options.failureRecoveryId ? { recoveryId: options.failureRecoveryId, choice: 'retry' } : {}),
+      ...(options.failureRecoveryId ? { recoveryId: options.failureRecoveryId, choice: 'retry' } : { manualContinue: true }),
+      ...(isStandaloneWindow ? { standaloneChat: true } : {}),
+      ...(isTabChat ? { standaloneWebTools: true } : {}),
     }, {
       onStateObserved: state => {
         if (!runAccepted && (state?.runUi?.requestId === requestId || state?.startingRequestId === requestId)) {
@@ -14407,6 +14949,10 @@ function formatMarkdown(text, options = {}) {
 
   // Schedule KaTeX rendering of any math expressions in the messages area.
   if (enhance) scheduleMathRender();
+  // Mount after the caller has assigned the HTML, once per completed deck.
+  if (enhance && text.includes(' data-flashcards>')) {
+    queueMicrotask(() => enhanceFlashcards(messagesEl));
+  }
 
   // Store raw code for copy buttons to use
   if (enhance && codeBlocks.length > 0) {
@@ -14440,6 +14986,29 @@ function addMessageCopyButton(msgEl) {
   if (!content) return;
   const existing = content.querySelector('.msg-copy-btn:not(.scratchpad-copy-btn)');
   if (existing) {
+    let actions = existing.closest('.message-actions');
+    if (!actions || actions.parentNode !== content) {
+      // Legacy/restored markup kept the footer buttons as direct children
+      // of .message-content (a floated Share beside a block Copy, which did
+      // not share a line); move them into the flex row so they align.
+      actions = content.querySelector(':scope > .message-actions');
+      if (!actions) {
+        actions = document.createElement('div');
+        actions.className = 'message-actions';
+        content.appendChild(actions);
+      }
+      const evidence = content.querySelector(':scope > .pa-evidence');
+      if (evidence) actions.prepend(evidence);
+      actions.appendChild(existing);
+    }
+    if (document.getElementById('response-share') && msgEl.matches('.message.assistant') && !content.querySelector('.msg-share-btn')) {
+      const share = document.createElement('button');
+      share.type = 'button';
+      share.className = 'msg-share-btn';
+      share.textContent = t('sp.share.btn');
+      share.title = t('sp.share.message.title');
+      existing.after(share);
+    }
     bindMessageCopyButton(existing);
     return existing;
   }
@@ -14447,8 +15016,27 @@ function addMessageCopyButton(msgEl) {
   btn.className = 'msg-copy-btn';
   btn.textContent = t('sp.copy');
   btn.title = t('sp.copy.message.title');
+  const actions = document.createElement('div');
+  actions.className = 'message-actions';
+  if (document.getElementById('page-actions') && msgEl.matches('.message.assistant') && !content.querySelector('.pa-evidence')) {
+    // The answer is matched only when the user asks. Restored buttons use delegation.
+    const evidence = document.createElement('button');
+    evidence.type = 'button';
+    evidence.className = 'pa-evidence';
+    evidence.textContent = t('sp.page.evidence');
+    actions.append(evidence);
+  }
+  actions.appendChild(btn);
+  if (document.getElementById('response-share') && msgEl.matches('.message.assistant') && !content.querySelector('.msg-share-btn')) {
+    const share = document.createElement('button');
+    share.type = 'button';
+    share.className = 'msg-share-btn';
+    share.textContent = t('sp.share.btn');
+    share.title = t('sp.share.message.title');
+    actions.append(share);
+  }
   bindMessageCopyButton(btn);
-  content.appendChild(btn);
+  content.appendChild(actions);
   return btn;
 }
 
@@ -14477,7 +15065,9 @@ function getMessageCopyText(btn) {
   if (btn.classList.contains('scratchpad-copy-btn')) {
     return content.querySelector('pre.scratchpad-dump')?.textContent || '';
   }
-  return content.querySelector('.message-text')?.innerText || null;
+  const textEl = content.querySelector('.message-text');
+  if (textEl?.querySelector('.flashcard-deck')) return historyTextFromElement(textEl).trim();
+  return textEl?.innerText || null;
 }
 
 function bindMessageCopyButton(btn) {
@@ -14672,8 +15262,11 @@ async function sendToBackground(action, data = {}) {
 }
 
 async function handleGlobalKeydown(e) {
+  if (e.target?.closest?.('dialog[open].explain-area, #page-actions[open], #response-share[open]')) return;
   if (e.defaultPrevented) return;
+  if (e.target?.closest?.('dialog.screenshot-markup[open]')) return;
 
+  if (e.target?.closest?.('dialog.prompt-library[open]')) return;
   const scaleAction = uiScaleShortcutAction(e);
   if (scaleAction) {
     e.preventDefault();
@@ -15011,13 +15604,28 @@ async function abortRunForConversationClear(tabId, requestId = localRunRequestId
 
 stopBtn.addEventListener('click', () => abortRun());
 
-// --- Voice input (mic dictation, issue #210) ---
-// Web Speech API: well-supported in Chrome, absent in stock Firefox (which
-// lacks window.SpeechRecognition entirely). The mic button stays visible
-// either way — a hidden button gives the user no signal as to WHY voice
-// input doesn't work. Instead it's shown grayed out with a tooltip and an
-// in-chat message on click explaining the reason: unsupported browser, or
-// disabled via the "Voice input" toggle in Settings.
+// --- Voice input (mic dictation) ---
+// SpeechRecognition is available as an explicit legacy browser preference.
+let browserSpeech = false;
+const dictation = micBtn && inputEl && installDictation({
+  api: browser, mic: micBtn, input: inputEl, tabId: () => currentTabId,
+  onInput: handleInput, t, report: message => addMessage('system', message),
+  device: async () => webbrainCloudDeviceGuid
+    || (await sendToBackground('get_providers'))?.providers?.webbrain_cloud?.deviceGuid,
+});
+const voiceComposerFree = () => !isProcessing && !isConversationClearInProgress()
+  && !isListening && !micBtn?.classList.contains('listening') && !inputEl.value.trim()
+  && currentTabId === renderedTabId && !getPendingAttachmentsForTab(undefined, { create: false }).length;
+if (!isStandaloneWindow && !isTabChat) installVoiceReview({
+  api: browser, t, tabId: () => currentTabId, available: voiceComposerFree,
+  approve: async (tabId, mode, text) => {
+    if (mode === 'act' && !await ensureActMode({ switchMode: false })) return;
+    if (document.hidden || tabId !== currentTabId || !voiceComposerFree()) return;
+    inputEl.value = text;
+    handleInput();
+    await sendMessage({ __mode: mode });
+  },
+});
 const SpeechRecognitionImpl = window.SpeechRecognition || window.webkitSpeechRecognition;
 let speechRecognition = null;
 let isListening = false;
@@ -15027,7 +15635,7 @@ let micDisabledReason = null; // null | 'unsupported' | 'settings'
 
 function updateMicButtonState() {
   if (!micBtn) return;
-  micDisabledReason = !SpeechRecognitionImpl ? 'unsupported'
+  micDisabledReason = (browserSpeech ? !SpeechRecognitionImpl : !navigator.mediaDevices?.getUserMedia) ? 'unsupported'
     : !voiceInputSettingEnabled ? 'settings'
     : null;
   micBtn.classList.toggle('mic-disabled', !!micDisabledReason);
@@ -15037,6 +15645,7 @@ function updateMicButtonState() {
 }
 
 function stopListening() {
+  dictation?.cancel();
   if (!isListening) return;
   isListening = false;
   micBtn?.classList.remove('listening');
@@ -15120,11 +15729,17 @@ function startListening() {
 }
 
 if (micBtn) {
-  browser.storage.local.get('voiceInputEnabled').then((stored) => {
+  browser.storage.local.get(['voiceInputEnabled', 'dictationEngine']).then((stored) => {
+    browserSpeech = stored?.dictationEngine === 'browser';
     voiceInputSettingEnabled = stored?.voiceInputEnabled ?? true;
     updateMicButtonState();
   }).catch(() => {});
   browser.storage.onChanged.addListener((changes) => {
+    if (changes.dictationEngine) {
+      stopListening();
+      browserSpeech = changes.dictationEngine.newValue === 'browser';
+      updateMicButtonState();
+    }
     if (changes.voiceInputEnabled) {
       voiceInputSettingEnabled = changes.voiceInputEnabled.newValue ?? true;
       if (!voiceInputSettingEnabled) stopListening();
@@ -15140,6 +15755,7 @@ if (micBtn) {
       addMessage('system', t('sp.mic.disabled_settings'));
       return;
     }
+    if (!browserSpeech) return dictation.toggle();
     if (isListening) stopListening();
     else startListening();
   });
@@ -15793,6 +16409,7 @@ document.addEventListener('wb-locale-changed', () => {
 });
 
 async function startNewConversationForTab(tabId) {
+  dictation?.cancel();
   if (isConversationClearInProgress(tabId) || newConversationConfirmationState) return false;
   if (!await requestNewConversationConfirmation(tabId)) return false;
   if (!sameTabId(currentTabId, tabId)) return false;
@@ -16144,7 +16761,11 @@ historyBtn?.addEventListener('click', async () => {
 });
 
 settingsBtn.addEventListener('click', () => {
-  browser.runtime.openOptionsPage();
+  if (browser.runtime.openOptionsPage) {
+    browser.runtime.openOptionsPage();
+  } else {
+    browser.tabs.create({ url: browser.runtime.getURL('src/ui/settings.html') });
+  }
 });
 
 function standaloneWindowBounds(display = window.screen) {
@@ -16392,4 +17013,180 @@ document.addEventListener('keydown', (event) => {
 document.addEventListener('wb-locale-changed', () => standaloneRagReadiness?.render());
 globalThis.addEventListener('pagehide', () => standaloneRagReadiness?.close(), { once: true });
 startInputPlaceholderRotation();
+if (!isStandaloneWindow) {
+  installPageActions({
+    tab: () => currentTabId,
+    busy: () => isProcessing || isConversationClearInProgress(currentTabId),
+    hasDraft: () => !!inputEl.value.trim() || isAttachmentReadPendingForTab(currentTabId)
+      || getPendingAttachmentsForTab(currentTabId, { create: false }).length > 0,
+    scoped: () => isSelectionGroundedForTab(),
+    toast: showComposerToast,
+    readInfo: tabId => sendToBackground('get_page_info', { tabId }),
+    run: runRecommendedAction,
+    compare: (tabId, label, prompt) => {
+      inputEl.value = label;
+      autoResizeInput();
+      return sendMessage({
+        __mode: 'ask', __agentTabId: tabId, __agentDisplayText: label, __agentPrompt: prompt,
+        sourceGrounding: SELECTION_ONLY_SOURCE_GROUNDING, selectionAction: 'custom',
+      });
+    },
+    stage: async (file, tabId) => {
+      const count = getPendingAttachmentsForTab(tabId).length;
+      await handleAttachedFiles([file], tabId);
+      if (tabId !== currentTabId || getPendingAttachmentsForTab(tabId).length <= count) return;
+      if (!inputEl.value.trim()) {
+        inputEl.value = '/ask ' + t('sp.page.explainDraft');
+        inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      inputEl.focus();
+    },
+  });
+  responseShareController = installResponseShare({
+    tab: () => currentTabId,
+    toast: showComposerToast,
+    uiScaleZoom,
+    model: (assistantEl) => String(assistantEl?.dataset?.model || '').trim(),
+    mode: (assistantEl) => {
+      const runMode = String(assistantEl?.dataset?.runMode || '').trim().toLowerCase();
+      return ['ask', 'act', 'dev'].includes(runMode) ? runMode : '';
+    },
+    dismissSelection: dismissSelectionAskAction,
+    selectedTextForAssistant: (assistantEl) => {
+      const sel = selectedAssistantAnswer();
+      return sel && sel.assistantEl === assistantEl ? sel.text : '';
+    },
+    getMessageText: (assistantEl) => {
+      const textEl = assistantEl?.querySelector('.message-text');
+      if (!textEl) return '';
+      if (textEl.querySelector('.flashcard-deck')) return historyTextFromElement(textEl).trim();
+      return textEl.innerText || textEl.textContent || '';
+    },
+    getTab: (tabId) => browser.tabs.get(tabId),
+    deviceId: async () => {
+      if (webbrainCloudDeviceGuid) return webbrainCloudDeviceGuid;
+      const result = await sendToBackground('get_providers').catch(() => null);
+      return result?.providers?.webbrain_cloud?.deviceGuid || '';
+    },
+    readTrace: async (tabId, runId) => {
+      if (!runId) return null;
+      try {
+        if (tabId != null) {
+          await sendToBackground('export_traces', { tabId, full: true }).catch(() => null);
+        }
+        const store = await import('../trace/recorder.js');
+        const run = await store.getRun(runId);
+        if (!run?.runId) return null;
+        const events = await store.getRunEvents(run.runId);
+        return { run, events };
+      } catch {
+        return null;
+      }
+    },
+    captureScreenshot: async (tabId) => {
+      if (tabId == null) return null;
+      try {
+        const res = await sendToBackground('capture_viewport_screenshot', { tabId });
+        if (!res?.ok) return null;
+        return res.modelDataUrl || res.dataUrl || null;
+      } catch {
+        return null;
+      }
+    },
+  });
+}
 init();
+
+
+// The notice is a sibling of .message-text so streaming and final Markdown
+// renders cannot remove it. Only a live runtime offer can add controls.
+function renderGuardSupervisionNotice(assistantEl, { choiceId } = {}, { tabId, requestId, restored } = {}) {
+  const content = assistantEl?.querySelector('.message-content');
+  if (!content) return;
+  let notice = content.querySelector('.guard-supervision-notice');
+  if (!notice) {
+    notice = document.createElement('div');
+    notice.className = 'guard-supervision-notice';
+    notice.setAttribute('role', 'note');
+    const text = document.createElement('p');
+    text.setAttribute('aria-live', 'polite');
+    text.textContent = t(choiceId ? 'sp.guard_supervision.notice' : 'sp.guard_supervision.future');
+    const link = document.createElement('a');
+    link.href = browser.runtime.getURL('src/ui/settings.html#action-guards');
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = t('sp.guard_supervision.settings');
+    link.title = t('st.tab.advanced') + ' › ' + t('st.display.action_guards.label');
+    notice.append(text, link);
+    content.appendChild(notice);
+    schedulePersist();
+    scrollToBottom();
+  }
+  if (!choiceId || typeof choiceId !== 'string' || !Number.isInteger(tabId) || tabId <= 0
+      || !requestId || requestId !== assistantEl.dataset.runRequestId
+      || notice.dataset.guardResolution || notice.querySelector('.guard-supervision-actions')
+      || (notice.dataset.guardChoiceId && notice.dataset.guardChoiceId !== choiceId)) return;
+  notice.dataset.guardChoiceId = choiceId;
+  notice.dataset.tabId = String(tabId);
+  if (restored) return;
+  expireGuardSupervisionChoices(tabId, assistantEl, choiceId);
+  const actions = document.createElement('div');
+  actions.className = 'guard-supervision-actions';
+  for (const decision of ['disable', 'keep']) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.decision = decision;
+    button.textContent = t(decision === 'disable' ? 'sp.guard_supervision.continue' : 'sp.guard_supervision.keep');
+    button.addEventListener('click', async event => {
+      if (!event.isTrusted || button.disabled || !button.isConnected || notice.dataset.guardResolution) return;
+      if (currentAssistantEl !== assistantEl || assistantEl.dataset.runRequestId !== requestId
+          || !sameTabId(currentTabId, tabId) || !sameTabId(renderedTabId, tabId)
+          || localRunRequestIdForTab(tabId) !== requestId || isTabAbortRequested(tabId)
+          || clearedConversationRunRequestIds.has(requestId) || cancelledRunRecoveryRequestIds.has(requestId)) {
+        resolveGuardSupervisionChoice(notice, choiceId, 'expired');
+        return;
+      }
+      for (const option of actions.children) option.disabled = true;
+      let response;
+      try {
+        response = await sendToBackground('guard_supervision_response', { tabId, requestId, choiceId, decision });
+      } catch {
+        // The run may still be awaiting a choice. Reconcile with the
+        // background without sending or assuming either decision again.
+        if (notice.isConnected && !notice.dataset.guardResolution && sameTabId(currentTabId, tabId)) {
+          await restoreActiveRunState(tabId).catch(() => {});
+          if (actions.isConnected && !notice.dataset.guardResolution) {
+            for (const option of actions.children) option.disabled = false;
+          }
+        }
+        return;
+      }
+      if (!notice.isConnected) return;
+      const accepted = response?.accepted === true && (decision === 'keep' || response.disabled === true);
+      resolveGuardSupervisionChoice(notice, choiceId, accepted ? decision : 'expired');
+    });
+    actions.appendChild(button);
+  }
+  notice.querySelector('a').before(actions);
+  schedulePersist();
+  scrollToBottom();
+}
+
+function resolveGuardSupervisionChoice(notice, choiceId, decision) {
+  if (!choiceId || notice?.dataset.guardChoiceId !== choiceId
+      || !['disable', 'keep', 'expired'].includes(decision)
+      || (notice.dataset.guardResolution && notice.dataset.guardResolution !== 'expired')) return;
+  notice.dataset.guardResolution = decision;
+  notice.querySelector('.guard-supervision-actions')?.remove();
+  notice.querySelector('p').textContent = decision === 'disable' ? t('sp.guard_supervision.off')
+    : decision === 'keep' ? '✓ ' + t('sp.guard_supervision.keep') : t('sp.guard_supervision.expired');
+  schedulePersist();
+}
+
+function expireGuardSupervisionChoices(tabId, activeAssistant = null, activeChoiceId = '') {
+  for (const notice of messagesEl.querySelectorAll('.guard-supervision-notice[data-guard-choice-id]:not([data-guard-resolution])')) {
+    if (!sameTabId(notice.dataset.tabId, tabId)) continue;
+    if (activeAssistant?.contains(notice) && notice.dataset.guardChoiceId === activeChoiceId) continue;
+    resolveGuardSupervisionChoice(notice, notice.dataset.guardChoiceId, 'expired');
+  }
+}

@@ -18,6 +18,12 @@ function extract(source, name, indent = '') {
   assert.ok(end > start);
   return source.slice(start, end + indent.length + 2);
 }
+// A private content-script constant, single- or multi-line, exactly as written.
+function extractConst(source, name, indent = '  ') {
+  const declaration = source.match(new RegExp(`^${indent}const ${name} = [\\s\\S]*?;$`, 'm'))?.[0];
+  assert.ok(declaration, `production constant ${name} exists`);
+  return declaration;
+}
 const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 let checked = 0;
 function panelHarness(build) {
@@ -26,10 +32,12 @@ function panelHarness(build) {
   const restored = [];
   const handledUpdates = [];
   const context = {
-    currentTabId: 1, renderedTabId: 1, tabSwitchGeneration: 0,
+    currentTabId: 1, renderedTabId: 1, tabSwitchGeneration: 0, document: { visibilityState: 'visible', querySelector: () => null },
+    dictation: { cancellations: 0, cancel() { this.cancellations++; } },
     tabSwitchTransitionId: null, queuedTabSwitchMessages: [],
     newConversationConfirmationState: null, visibleStateRefreshPending: false,
-    currentAssistantEl: null, TAB_CHAT_LOAD_FAILED: Symbol('load-failed'),
+    currentAssistantEl: null, historyPopover: null, newtabHandoff: { consume: async () => {} },
+    waitForHistoryRecovery: async () => {}, TAB_CHAT_LOAD_FAILED: Symbol('load-failed'),
     messagesEl: { innerHTML: 'tab 1', querySelectorAll: () => [] },
     sendToBackground: (_action, { tabId }) => {
       const request = deferred(); pending.set(tabId, request); return request.promise;
@@ -49,6 +57,7 @@ function panelHarness(build) {
     'syncSelectionScopeUi', 'hydrateRestoredChatHistory', 'migrateLegacyEmptyStateFromRestoredChat',
     'rebindRestoredMessageControls', 'refreshRenderedStepLabels', 'syncProgressDisplayMode', 'restoreInputDraftForTab',
     'renderAttachmentPreviews', 'renderQueuedComposerMessages', 'restoreLatestChatTurnPosition',
+    'closePermissionSkipDialog', 'restoreComposerModeForCurrentTab',
     'refreshScheduledJobs', 'refreshRecommendedActions', 'drainQueuedAgentUpdatesForTab',
     'drainQueuedPromptsAfterRunSettles', 'requestVisibleSidePanelStateRefresh', 'waitForTabChatHandoffRetry',
   ]) context[name] = () => {};
@@ -63,8 +72,11 @@ if (!process.argv.includes('--dom')) for (const build of ['chrome', 'firefox']) 
   {
     const h = panelHarness(build);
     const toB = h.switchToTab(2);
+    assert.equal(h.context.dictation.cancellations, 1, 'cancel outgoing dictation before waiting for tab data');
+    await tick();
     assert.equal(h.context.tabSwitchTransitionId, 2, 'preflight blocks sending to the outgoing tab');
     await h.switchToTab(1);
+    assert.equal(h.context.dictation.cancellations, 1, 'refocusing the same tab does not cancel a new recording');
     h.pending.get(2).resolve({});
     await toB;
     assert.equal(h.context.currentTabId, 1, `${build}: A → B → A keeps A authoritative`);
@@ -77,7 +89,9 @@ if (!process.argv.includes('--dom')) for (const build of ['chrome', 'firefox']) 
   {
     const h = panelHarness(build);
     const toB = h.switchToTab(2);
+    await tick();
     const toC = h.switchToTab(3);
+    await tick();
     const loadC = deferred(); h.loads.set(3, loadC);
     h.pending.get(3).resolve({});
     await tick();
@@ -95,6 +109,7 @@ if (!process.argv.includes('--dom')) for (const build of ['chrome', 'firefox']) 
   {
     const h = panelHarness(build);
     const toB = h.switchToTab(2);
+    await tick();
     await h.switchToTab(1);
     h.pending.get(2).reject(new Error('worker unavailable'));
     await toB;
@@ -105,6 +120,7 @@ if (!process.argv.includes('--dom')) for (const build of ['chrome', 'firefox']) 
   {
     const h = panelHarness(build);
     const toResearchTab = h.switchToTab(2);
+    await tick();
     h.pending.get(2).resolve({ sourceTabId: 1 });
     await toResearchTab;
     assert.equal(h.context.currentTabId, 1);
@@ -117,6 +133,7 @@ if (!process.argv.includes('--dom')) for (const build of ['chrome', 'firefox']) 
     const restore = deferred();
     h.context.restoreActiveRunState = async () => restore.promise;
     const toResearchTab = h.switchToTab(2);
+    await tick();
     h.pending.get(2).resolve({ sourceTabId: 1 });
     await tick();
     assert.equal(h.context.tabSwitchTransitionId, 1, 'retained source owns in-flight update queue');
@@ -209,11 +226,17 @@ if (process.argv.includes('--dom')) for (const [engineName, engine] of Object.en
       assert.ok(caretReceipts, 'Use the real private production native-chat caret state');
       const settleDelay = source.match(/^  const SET_FIELD_VERIFY_DELAY_MS = \d+;$/m)?.[0];
       assert.ok(settleDelay, 'Use the production page-handler render delay');
-      const functions = [ownInputScope, caretReceipts, settleDelay].join('\n') + '\n' + [
+      // _typeTextInner also prepares focus through the page monitor, refuses a
+      // truncated preview of the field's own value, and routes native date
+      // inputs; use the real helpers and the constants they read.
+      const constants = ['TRUNCATED_PREVIEW_MIN_PREFIX', 'TRUNCATED_PREVIEW_MIN_HIDDEN', 'TRUNCATED_PREVIEW_MARKERS', '_NATIVE_DATE_INPUT_FORMATS']
+        .map(name => extractConst(source, name));
+      const functions = [ownInputScope, caretReceipts, settleDelay, ...constants].join('\n') + '\n' + [
         'readProseMirrorText', 'readCodeMirrorText', 'readEmptyCaretText', 'isDraftJsEditor', 'isModelManagedEditor', 'readDraftJsText',
         '_nativeChatCaretContext', '_sameNativeChatCaretContext', '_singleEditableCaretBreak',
         '_rememberNativeChatEmptyCaret', '_nativeChatCaretValueIsEmpty', '_editableTextValue',
-        '_insertContentEditableText', '_typeTextInner',
+        '_insertContentEditableText', '_withTypingPreparation', '_nativeDateInputType',
+        '_truncatedPreviewReplacement', '_truncatedPreviewValueFailure', '_truncatedPreviewReplacementFailure', '_typeTextInner',
         ...(build === 'firefox' ? ['_isTypeableElement', '_isDisabledEditable', '_isTextTypeableInput'] : []),
       ].map(name => extract(source, name, '  ')).join('\n');
       const setup = async (html, behavior = '', paragraphEditor = false) => {

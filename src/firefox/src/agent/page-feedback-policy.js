@@ -277,9 +277,10 @@ export function pageFeedbackCallPolicy(name, args = {}, state = {}, currentPage 
   if (name === 'scroll' && (args.frameId == null || args.frameId === 0)
       && (args.targetFrame == null || args.targetFrame === 0)
       && !args.allFrames && !args.all && !args.urlFilter) return { kind: 'scroll' };
-  // The parent is checked before expansion. Retain only scrolling followed by
-  // ordinary observations; each child still passes the normal batch validator
-  // and its own preparation/dispatch checks. Never retain an arbitrary batch.
+  // The parent is checked before expansion. Retain scrolling followed by
+  // ordinary observations, or batches whose non-observation actions all carry
+  // private bound_target certificates; each child still passes the normal batch
+  // validator and its own preparation/dispatch checks. Never retain an arbitrary batch.
   if (name === 'browser_batch' && Array.isArray(args.actions) && args.actions.length > 0
       && args.actions.length <= MAX_BATCH_ACTIONS.full) {
     let observed = false, scrolled = false;
@@ -294,6 +295,27 @@ export function pageFeedbackCallPolicy(name, args = {}, state = {}, currentPage 
       return true;
     });
     if (scrollBatch && scrolled) return { kind: 'scroll' };
+    let trailingObs = false, boundCount = 0, selectorlessFocusUsed = false;
+    const boundBatch = !!state.actionBinding?.snapshotToken && args.actions.every((action, idx) => {
+      if (!action || typeof action !== 'object' || Array.isArray(action)
+          || Object.keys(action).some(key => !['name', 'input'].includes(key))
+          || !action.input || typeof action.input !== 'object' || Array.isArray(action.input)
+          || action.name === 'browser_batch') return false;
+      if (BATCH_TRAILING_OBSERVATION_TOOLS.has(action.name)) { trailingObs = true; return true; }
+      if (trailingObs) return false;
+      const childPolicy = pageFeedbackCallPolicy(action.name, action.input, state, currentPage, events);
+      if (childPolicy.kind === 'scroll') return true;
+      if (childPolicy.kind !== 'bound_target') return false;
+      const isSelectorlessFocus = ['type_text', 'press_keys'].includes(action.name)
+        && !action.input.ref_id && !action.input.selector;
+      if (isSelectorlessFocus) {
+        if (idx > 0 || selectorlessFocusUsed) return false;
+        selectorlessFocusUsed = true;
+      }
+      boundCount++;
+      return true;
+    });
+    if (boundBatch && boundCount > 0) return { kind: 'bound_target', batch: true };
   }
   if (['fetch_url', 'research_url'].includes(name) && httpUrl(args.url)
       && ['GET', 'HEAD'].includes(String(args.method || 'GET').toUpperCase())
@@ -350,11 +372,23 @@ export function pageFeedbackCallPolicy(name, args = {}, state = {}, currentPage 
   return { kind: 'target' };
 }
 
+// A call's arguments as the executor reads them (Agent._parseToolCallArgs):
+// absent or blank text is {}, since OpenAI-compatible relays send "" for a
+// call without arguments and the call then runs with {}. Any other text must
+// be a JSON object. null marks a call the executor refuses; it is never retained.
+export function pageFeedbackCallArgs(call) {
+  const raw = call?.function?.arguments;
+  let args = raw ?? {};
+  if (typeof raw === 'string') {
+    try { args = raw.trim() ? JSON.parse(raw) : {}; } catch { return null; }
+  }
+  return args && typeof args === 'object' && !Array.isArray(args) ? args : null;
+}
+
 export function isPageIndependentCalculationCompletion(calls, state, events) {
   if (state?.pureCalculationComplete !== true || !state.calculationResponseScope
       || calls?.length !== 1 || !events?.length || calls[0].function?.name !== 'done') return false;
-  let args;
-  try { args = JSON.parse(calls[0].function.arguments); } catch { return false; }
+  const args = pageFeedbackCallArgs(calls[0]);
   if (args?.outcome !== 'success') return false;
   // Spontaneous page focus remains material for browser actions. A current
   // literal calculation receipt and its terminal answer do not depend on it.
@@ -385,9 +419,8 @@ export function canRetainPageFeedbackCalls(calls, state, currentPage, events, { 
   // to the field that click focuses, checked at dispatch like its point.
   let visionClicked = false;
   return calls.every(call => {
-    let args;
-    try { args = JSON.parse(call.function?.arguments); } catch { return false; }
-    if (!args || typeof args !== 'object' || Array.isArray(args)) return false;
+    const args = pageFeedbackCallArgs(call);
+    if (!args) return false;
     const name = call.function?.name;
     if (name === 'click_at') visionClicked = true;
     else if (visionClicked && (name === 'type_text' || name === 'press_keys')) return true;

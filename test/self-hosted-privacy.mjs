@@ -203,3 +203,24 @@ test('Chrome: transcription never auto-selects a saved cloud API or uploads a vi
     assert.equal(video.ok, false); assert.match(video.error, /Video recordings/); assert.equal(network, 0);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+for (const browser of ['chrome', 'firefox']) {
+  test(`${browser}: sharing stays offline and speech needs an explicit endpoint`, async () => {
+    const area = storage({ webbrainCloudRuntimeOutboxV1: ['old'] });
+    setChrome(area, browser);
+    const { purgeCloudRuntimeOutbox } = await import(`../src/${browser}/src/trace/cloud-runtime-outbox.js`);
+    await purgeCloudRuntimeOutbox();
+    assert.equal(area.data.webbrainCloudRuntimeOutboxV1, undefined);
+    const { createSharePage, deleteSharePage } = await import(`../src/${browser}/src/ui/response-share.js`);
+    let requests = 0;
+    const options = { fetchImpl: async () => { requests++; } };
+    await assert.rejects(createSharePage({ text: 'private' }, options), /disabled/);
+    assert.equal(await deleteSharePage('id', 'token', options), false);
+    assert.equal(requests, 0);
+    const { speechDestination } = await import(`../src/${browser}/src/ui/dictation-audio.js`);
+    assert.throws(() => speechDestination(null), /own transcription endpoint/);
+    assert.throws(() => speechDestination({ baseUrl: 'https://api.webbrain.one/v1', model: 'voice' }), /removed/);
+    const voice = speechDestination({ baseUrl: 'http://localhost:8000/v1', model: 'voice' });
+    assert.equal(voice.url, 'http://localhost:8000/v1/audio/transcriptions');
+  });
+}

@@ -4,6 +4,7 @@ const sanitizeText = (value, max = 240) => sanitizeSharedText(value, max, { coll
 
 const VALID_STATUSES = new Set(['pending', 'acted', 'processed', 'skipped', 'failed']);
 const TERMINAL_STATUSES = new Set(['processed', 'skipped', 'failed']);
+const ACCOUNT_ACTIONS = new Set(['follow', 'unfollow', 'connect', 'block', 'unblock', 'send']);
 const CLICK_ACTION_TOOLS = new Set(['click', 'click_ax', 'iframe_click']);
 const APP_OWNED_BOOLEAN_FIELD_KEYS = new Set(['completionRequirement', 'classifierTarget']);
 const APP_OWNED_INTEGER_FIELD_KEYS = new Set(['expectedOrdinal']);
@@ -56,6 +57,8 @@ function normalizeStatus(value, fallback = 'pending') {
 // A missing value is JSON null (or the literal "null" a model wrote as a
 // string). Whether some other text only says the value is missing, in any
 // language, is read by a model where it matters: the expected-items check.
+// A field the item itself has no value for (a profile with no bio) is told
+// apart by name, in the row's emptyFields, not by its value.
 function sanitizeFieldValue(value) {
   if (value == null) return null;
   if (typeof value === 'string') {
@@ -65,6 +68,41 @@ function sanitizeFieldValue(value) {
   }
   if (typeof value === 'number' || typeof value === 'boolean') return value;
   return undefined;
+}
+
+// The field names a row lists as checked and empty: up to 20 distinct names,
+// never an app-owned field. undefined when the item gives no list, [] for an
+// empty one (which clears the row's list).
+function sanitizeEmptyFieldNames(value) {
+  const list = typeof value === 'string' ? [value] : value;
+  if (!Array.isArray(list)) return undefined;
+  return [...new Set(list
+    .filter(name => typeof name === 'string')
+    .map(name => sanitizeText(name, 80))
+    .filter(name => name && !APP_OWNED_BOOLEAN_FIELD_KEYS.has(name) && !APP_OWNED_INTEGER_FIELD_KEYS.has(name)))]
+    .slice(0, 20);
+}
+
+// Whether a row records `field` as checked on the item and empty: the item
+// has no value for it. Names match ignoring case ("Bio" lists the required
+// "bio"). A field that is only null or absent was never filled.
+export function ledgerFieldCheckedEmpty(row, field) {
+  if (!Array.isArray(row?.emptyFields)) return false;
+  const name = String(field).toLowerCase();
+  return row.emptyFields.some(listed => String(listed).toLowerCase() === name);
+}
+
+// A row's checked-empty names after an update. A list the update gives
+// replaces the row's. Without one, a name stays listed until the update
+// writes a different value for that field: the later value wins, so a bio
+// found on a second look is not shown as checked empty next to it.
+function mergedEmptyFieldNames(existing, incoming) {
+  if (incoming?.emptyFields) return incoming.emptyFields;
+  if (!Array.isArray(existing?.emptyFields)) return undefined;
+  const rewritten = new Set(Object.entries(incoming?.fields || {})
+    .filter(([key, value]) => value != null && String(value).trim() !== '' && value !== existing.fields?.[key])
+    .map(([key]) => key.toLowerCase()));
+  return existing.emptyFields.filter(name => !rewritten.has(String(name).toLowerCase()));
 }
 
 function cleanTarget(value) {
@@ -169,6 +207,50 @@ function identityEntries(item) {
 
 export function progressIdentityKeys(item) {
   return [...identityEntries(item).keys()];
+}
+
+// A profile can be unavailable before a click is possible. Remember a
+// visit only for a single matching row, never as evidence of a dispatch.
+export function visitedAccountRow(rows, url) {
+  let page;
+  try { page = new URL(url); } catch { return null; }
+  if (page.protocol !== 'https:') return null;
+  const host = page.hostname.replace(/^www\./, '');
+  const path = page.pathname.replace(/\/+$/, '');
+  const handle = host === 'bsky.app' ? path.match(/^\/profile\/([^/]+)$/)?.[1]
+    : ['x.com', 'twitter.com'].includes(host) ? path.match(/^\/([a-z0-9_]{1,15})$/i)?.[1] : '';
+  if (!handle || (host !== 'bsky.app' && /^(home|explore|messages|notifications|search|settings|i)$/i.test(handle))) return null;
+  const matches = rows.filter(row => {
+    if (!ACCOUNT_ACTIONS.has(row.action) || row.status !== 'pending') return false;
+    if (row.url) return identityEntries(row).has(`url:${page.hostname}${path.toLowerCase()}`);
+    return normalizeIdentityText(row.target || row.id) === handle.toLowerCase();
+  });
+  return matches.length === 1 ? matches[0] : null;
+}
+
+// An individual failure may come from a control on a list page. A blanket
+// failure must not turn all the accounts after one blocked click into failed
+// attempts. Only prior row state counts, never evidence in this same update.
+export function reconcileAccountFailures(rows, items, sessionId, defaultAction) {
+  const unchanged = { items, keptPending: 0 };
+  if (items.filter(item => item?.status === 'failed').length < 2) return unchanged;
+  const prior = new Map(rows.map(row => [ledgerRowKey(row), row]));
+  const failures = new Set();
+  const pending = new Set();
+  const updates = items.map(item => {
+    if (item?.status !== 'failed') return item;
+    const key = ledgerRowKey({ ...item, sessionId: sessionId || item.sessionId });
+    const row = prior.get(key);
+    const action = row?.action || item.action || defaultAction;
+    if (!key || !ACCOUNT_ACTIONS.has(action)) return item;
+    failures.add(key);
+    if (row?.status === 'acted' || row?.profileVisited || row?.status === 'failed') return item;
+    if (isTerminalLedgerStatus(row?.status)) return { id: row.id, label: row.label, status: row.status };
+    pending.add(key);
+    return { id: item.id, label: row?.label || item.label, target: row?.target || item.target,
+      url: row?.url || item.url, action, status: 'pending' };
+  });
+  return failures.size > 1 ? { items: updates, keptPending: pending.size } : unchanged;
 }
 
 export function progressIdentitiesAreUnique(items = []) {
@@ -290,6 +372,7 @@ export function normalizeLedgerItem(item, opts = {}) {
   const pageScope = sanitizeText(item.pageScope || item.page_scope || opts.pageScope || '', 240);
   const taskKey = sanitizeText(item.taskKey || opts.taskKey || '', 240);
   const fields = sanitizeFields(item.fields, { allowAppOwnedFields: source === 'classifier' });
+  const emptyFields = sanitizeEmptyFieldNames(item.emptyFields ?? item.empty_fields);
   const attempts = Number.isFinite(Number(item.attempts))
     ? Math.max(0, Math.floor(Number(item.attempts)))
     : (source === 'auto' ? 1 : 0);
@@ -302,6 +385,8 @@ export function normalizeLedgerItem(item, opts = {}) {
     status,
     ...(action ? { action } : {}),
     ...(fields ? { fields } : {}),
+    // An empty list is kept here so an update can clear a row's list.
+    ...(emptyFields ? { emptyFields } : {}),
     ...(reason ? { reason } : {}),
     ...(sessionId ? { sessionId } : {}),
     ...(pageScope ? { pageScope } : {}),
@@ -458,6 +543,10 @@ function mergeCanonicalProgressRows(canonical, duplicate) {
     .map(Number).filter(Number.isFinite);
   const updatedAt = [canonical?.updatedAt, duplicate?.updatedAt]
     .map(Number).filter(Number.isFinite);
+  const emptyFields = sanitizeEmptyFieldNames([
+    ...(Array.isArray(canonical?.emptyFields) ? canonical.emptyFields : []),
+    ...(Array.isArray(duplicate?.emptyFields) ? duplicate.emptyFields : []),
+  ]);
   return {
     ...canonical,
     label: duplicate?.label || canonical?.label,
@@ -474,6 +563,7 @@ function mergeCanonicalProgressRows(canonical, duplicate) {
         ? { classifierTarget: true } : {}),
       ...(Number.isInteger(ordinal) && ordinal > 0 ? { expectedOrdinal: ordinal } : {}),
     },
+    ...(emptyFields.length ? { emptyFields } : {}),
     attempts: Math.max(Number(canonical?.attempts || 0), Number(duplicate?.attempts || 0)),
     ...(firstSeenAt.length ? { firstSeenAt: Math.min(...firstSeenAt) } : {}),
     ...(updatedAt.length ? { updatedAt: Math.max(...updatedAt) } : {}),
@@ -637,6 +727,7 @@ export function upsertLedgerItems(rows = [], items = [], opts = {}) {
     const key = ledgerRowKey(incoming);
     const existingIdx = indexByKey.get(key);
     if (existingIdx == null) {
+      if (!incoming.emptyFields?.length) delete incoming.emptyFields;
       next.push(incoming);
       indexByKey.set(key, next.length - 1);
       updated.push(incoming);
@@ -657,6 +748,7 @@ export function upsertLedgerItems(rows = [], items = [], opts = {}) {
       status: keepTerminal ? existing.status : incoming.status,
       ...(incoming.action ? { action: incoming.action } : {}),
       fields: { ...(existing.fields || {}), ...(incoming.fields || {}) },
+      emptyFields: mergedEmptyFieldNames(existing, incoming),
       ...(incoming.reason ? { reason: incoming.reason } : {}),
       sessionId: incoming.sessionId || existing.sessionId,
       pageScope: incoming.pageScope || existing.pageScope,
@@ -669,6 +761,8 @@ export function upsertLedgerItems(rows = [], items = [], opts = {}) {
       updatedAt: now,
     };
     if (!Object.keys(merged.fields || {}).length) delete merged.fields;
+    if (!merged.emptyFields?.length) delete merged.emptyFields;
+    if (merged.status !== 'pending') delete merged.profileVisited;
     if (!merged.sessionId) delete merged.sessionId;
     if (!merged.pageScope) delete merged.pageScope;
     if (!merged.taskKey) delete merged.taskKey;
@@ -699,8 +793,11 @@ export function formatLedgerRow(row) {
       .filter(Boolean)
       .join(', ')
     : '';
+  const emptyFields = Array.isArray(row.emptyFields)
+    ? row.emptyFields.slice(0, 8).map(name => sanitizeText(name, 60)).filter(Boolean).join(', ')
+    : '';
   const reason = sanitizeText(row.reason || '', 240);
-  return `- ${status}${action ? ` ${action}` : ''}: ${label}${id && id !== label ? ` [id: ${id}]` : ''}${fields ? ` (${fields})` : ''}${reason ? ` - ${reason}` : ''}`;
+  return `- ${status}${action ? ` ${action}` : ''}: ${label}${id && id !== label ? ` [id: ${id}]` : ''}${fields ? ` (${fields})` : ''}${emptyFields ? ` [checked empty: ${emptyFields}]` : ''}${reason ? ` - ${reason}` : ''}`;
 }
 
 export function formatLedgerSummary(rows = [], opts = {}) {
@@ -723,13 +820,20 @@ export function formatLedgerSummary(rows = [], opts = {}) {
 export function ledgerDoneBlock(rows = [], opts = {}) {
   const unresolved = unresolvedLedgerRows(rows, { limit: opts.limit || 12 });
   if (!unresolved.length) return null;
+  // An honest partial can leave accounts for a later run. Never waive
+  // verification of an action already sent, including beyond the preview.
+  const pendingAccounts = rows.every(row => isTerminalLedgerStatus(row?.status)
+    || (row?.status === 'pending' && ACCOUNT_ACTIONS.has(row.action)));
+  if (pendingAccounts && ['partial', 'failed'].includes(opts.outcome)) return null;
   const counts = progressCounts(rows);
   const examples = unresolved.map(formatLedgerRow).join('\n');
   return {
     blocked: true,
     counts,
     unresolved,
-    error: `The app-owned progress ledger still has ${counts.unresolved} unresolved row(s). Before calling done, use progress_update to mark each as processed, skipped, or failed, including any collected fields such as email/null. Unresolved rows:\n${examples}`,
+    error: `The app-owned progress ledger still has ${counts.unresolved} unresolved row(s). Use progress_update to record each attempted item's result and collected fields before success. `
+      + (pendingAccounts ? 'If blocked, leave untouched accounts pending and report partial. ' : '')
+      + `Unresolved rows:\n${examples}`,
   };
 }
 

@@ -50,6 +50,13 @@ for (const [build, engine] of [['chrome', chromium], ['firefox', firefox]]) {
       assert.equal(await page.locator('.failure-recovery-message').textContent(), 'Failed while checking permission to publish. Your draft is still ready.');
       assert.match(await page.locator('.failure-recovery-note').textContent(), /skips the publication audit once/);
       assert.deepEqual(await page.locator('.failure-recovery-action').allTextContents(), ['Give up', 'Retry']);
+      const billing = await page.evaluate(() => {
+        const card = createFailureRecoveryCard({ recoveryId: 'billing', retryMode: null,
+          message: 'Check your billing.', diagnostics: 'insufficient_quota' });
+        return { actions: card.querySelectorAll('button').length, details: card.querySelector('details')?.textContent };
+      });
+      assert.equal(billing.actions, 0);
+      assert.match(billing.details, /insufficient_quota/);
       assert.equal(await page.locator('.failure-recovery-card img').count(), 0);
       assert.equal(await page.evaluate(() => calls.length), 0);
       await page.locator('[data-recovery-choice="retry"]').click();
@@ -289,7 +296,7 @@ for (const [build, engine] of [['chrome', chromium], ['firefox', firefox]]) {
     } finally { await browser.close(); }
   });
 
-  test(`${build}: restored recovery buttons require the current background offer and wait for the run to stop`, async () => {
+  test(`${build}: restored recovery buttons after a billing notice require the current offer and wait for the run to stop`, async () => {
     const browser = await engine.launch({ headless: true });
     try {
       const page = await browser.newPage();
@@ -310,19 +317,27 @@ for (const [build, engine] of [['chrome', chromium], ['firefox', firefox]]) {
         async function sendToBackground(action, payload) { calls.push({ action, payload }); return { ok: true }; }
         async function continueAgent() { calls.push('retry'); return true; }
         ${functions}
+        const billingTurn = currentAssistantEl.cloneNode(true);
+        messagesEl.prepend(billingTurn);
+        renderFailureRecoveryCard(billingTurn, {
+          recoveryId: 'billing', retryMode: null, message: 'Check your billing.', diagnostics: 'insufficient_quota',
+        }, { tabId: 7 });
         renderFailureRecoveryCard(currentAssistantEl, { recoveryId: 'current-offer', stage: 'plan_alignment' }, { tabId: 7 });
       ` });
       assert.equal(await page.locator('.failure-recovery-action:disabled').count(), 2);
       await page.evaluate(() => {
         processingTabs.clear(); isProcessing = false;
         messagesEl.innerHTML = messagesEl.innerHTML;
-        currentAssistantEl = document.querySelector('.assistant');
+        currentAssistantEl = messagesEl.lastElementChild;
         messagesEl.querySelectorAll('[data-bound]').forEach(node => delete node.dataset.bound);
         rebindFailureRecoveryCards();
       });
       assert.equal(await page.locator('.failure-recovery-action:disabled').count(), 2);
       await page.evaluate(() => reconcileFailureRecoveryCards(7, { recoveryId: 'current-offer', stage: 'plan_alignment' }, currentAssistantEl));
-      assert.equal(await page.locator('.failure-recovery-action:disabled').count(), 0);
+      const billing = page.locator('[data-recovery-id="billing"]');
+      assert.equal(await billing.locator('button, .failure-recovery-status').count(), 0);
+      assert.equal(await billing.locator('details pre').textContent(), 'insufficient_quota');
+      assert.equal(await page.locator('[data-recovery-id="current-offer"] .failure-recovery-action:enabled').count(), 2);
       await page.evaluate(() => reconcileFailureRecoveryCards(7, null, currentAssistantEl));
       assert.equal(await page.locator('.failure-recovery-action:disabled').count(), 2);
       assert.equal(await page.locator('.failure-recovery-status').textContent(), 'This recovery option is no longer available.');
@@ -372,7 +387,9 @@ for (const [build, engine] of [['chrome', chromium], ['firefox', firefox]]) {
 
   test(`${build}: retry preflight failure clears its busy state without granting or starting recovery`, async () => {
     const context = vm.createContext({
+      ensureSafariRunConsent: async () => true,
       isStandaloneWindow: false, autoModeSelection: false, isProcessing: false, currentTabId: 7, renderedTabId: 7, agentMode: 'act',
+      ensureSafariRunConsent: async () => true,
       localRunRequestIds: new Map(), cancelledRunRecoveryRequestIds: new Set(),
       conversationClearFollowerCancellationRequestIds: new Set(), currentAssistantEl: null,
       rejectSelectionScopedMode: () => false, createRunRequestId: () => 'retry-preflight',

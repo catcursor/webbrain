@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { BidiSession } from '../firefox-companion/session.mjs';
+import { BidiSession } from '../src/firefox-companion/session.mjs';
 import { conformFixtureCompletionCall } from './quality/completion-provider-contract.mjs';
 
 const { firefox } = createRequire(import.meta.url)('playwright');
@@ -82,7 +82,7 @@ const server = http.createServer(async (request, response) => {
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const endpoint = `http://127.0.0.1:${server.address().port}/v1`;
 const processHandle = spawn(process.env.FIREFOX_BINARY || firefox.executablePath(),
-  ['--headless', '--remote-allow-system-access', '--no-remote', '--profile', profile, '--remote-debugging-port', '0'],
+  ['--headless', '--remote-allow-system-access', '--no-remote', '--profile', profile, '--remote-debugging-port', '0', 'about:blank'],
   { stdio: ['ignore', 'pipe', 'pipe'] });
 let session;
 let output = '';
@@ -101,10 +101,15 @@ try {
   });
   session = new BidiSession();
   await session.connect(port);
-  await session.send('webExtension.install', { extensionData: { type: 'path', path: extension } });
-  const tree = await session.send('browsingContext.getTree', {});
-  const context = tree.contexts[0]?.context;
+  // The first startup context on Windows can have a null id.
+  let context;
+  for (let attempt = 0; attempt < 100 && !context; attempt++) {
+    const tree = await session.send('browsingContext.getTree', {});
+    context = tree.contexts.find(item => item.context && !item.url?.startsWith('moz-extension:'))?.context;
+    if (!context) await new Promise(resolve => setTimeout(resolve, 100));
+  }
   assert.ok(context, 'Firefox has a tab for the settings test');
+  await session.send('webExtension.install', { extensionData: { type: 'path', path: extension } });
   const origin = `moz-extension://${uuid}`;
   const evaluate = async expression => {
     const result = await session.send('script.evaluate', { target: { context }, awaitPromise: true,
@@ -121,7 +126,7 @@ try {
     throw new Error(`Timed out: ${label}`);
   };
   const navigate = page => session.send('browsingContext.navigate', { context, url: `${origin}/src/ui/${page}`, wait: 'complete' });
-  await navigate('providers.html');
+  await navigate('settings.html?reload=' + Date.now() + '#llm');
   await waitFor('document.documentElement.dataset.settingsReady === "true"', 'Firefox provider settings initialize');
   const initial = await evaluate('browser.runtime.sendMessage({ target: "background", action: "get_providers" })');
   assert.deepEqual(Object.keys(initial.providers), ['custom_openai']);
@@ -130,12 +135,12 @@ try {
   assert.match(initial.providers.custom_openai.label, /自定义/);
   // A previous build may have cached English in both storage layers.
   await evaluate('(async () => { localStorage.setItem("wbLocale", "en"); await browser.storage.local.set({ wbLocale: "en", selfHostedChineseUiV1: false }); })()');
-  await navigate('providers.html');
+  await navigate('settings.html?reload=' + Date.now() + '#llm');
   await waitFor('document.documentElement.lang === "zh"', 'upgrade replaces the old automatic English default');
   await waitFor('browser.storage.local.get(["wbLocale", "selfHostedChineseUiV1"]).then(value => value.wbLocale === "zh" && value.selfHostedChineseUiV1 === true)', 'Chinese preference is persisted');
   // An explicit choice after that one-time migration remains available.
   await evaluate('import(browser.runtime.getURL("src/ui/i18n.js")).then(module => module.setLocale("en"))');
-  await navigate('providers.html');
+  await navigate('settings.html?reload=' + Date.now() + '#llm');
   await waitFor('document.documentElement.lang === "en"', 'a later manual language choice survives reload');
   await evaluate('import(browser.runtime.getURL("src/ui/i18n.js")).then(module => module.setLocale("zh"))');
   await waitFor('document.documentElement.dataset.settingsReady === "true"', 'provider settings remain ready after switching language');
@@ -152,7 +157,7 @@ try {
     document.querySelector('.btn-save[data-provider="custom_openai"]').click();
   })()`);
   await waitFor('browser.storage.local.get("providers").then(data => data.providers?.custom_openai?.configured === true)', 'API settings are saved');
-  await navigate('providers.html');
+  await navigate('settings.html?reload=' + Date.now() + '#llm');
   await waitFor('document.documentElement.dataset.settingsReady === "true"', 'saved API settings reload');
   assert.equal(await evaluate('document.querySelector("input[data-provider=custom_openai][data-key=baseUrl]").value'), endpoint);
 
@@ -240,6 +245,8 @@ try {
     // A genuine Act run must pause at the question and consume the selected answer.
     await evaluate('browser.storage.local.set({ planReviewMode: "never", planBeforeActMode: "try" })');
     const actTab = await evaluate(`browser.tabs.create({ url: ${JSON.stringify(endpoint.replace('/v1', '/act-page'))}, active: false })`);
+    // Let initial navigation settle before the agent begins watching for page changes.
+    await waitFor(`browser.tabs.get(${actTab.id}).then(tab => tab.status === "complete" && tab.url.endsWith("/act-page"))`, 'Act test page loaded');
     await evaluate(`browser.runtime.sendMessage({ target: 'background', action: 'chat_start', tabId: ${actTab.id},
       requestId: 'private-act-choice', mode: 'act', text: '${actMarker}: 先让我选择方式 A 或方式 B，等我选好后再读取当前页。' })`);
     await waitFor('chatEvents.some(event => event.requestId === "private-act-choice" && event.type === "clarify")', 'Act presents its choice');
@@ -261,7 +268,7 @@ try {
     const finished = await evaluate('chatEvents.findLast(event => event.requestId === "private-act-choice" && event.type === "run_complete").data');
     assert.equal(finished.status, 'completed', JSON.stringify(finished));
   } catch (error) {
-    console.error('Conversation diagnostics:', await evaluate('({ events: chatEvents, text: document.body.innerText })'));
+    console.error('Conversation diagnostics:', await evaluate('chatEvents.filter(event => event.requestId === "private-act-choice").map(event => [event.type,JSON.stringify(event.data).slice(0,380)])'));
     throw error;
   }
   console.log(JSON.stringify({ browser: 'Firefox extension', providerSettings: 'passed', saveAndReload: 'passed',
@@ -270,6 +277,7 @@ try {
     actWaitsForChoice: 'passed', actResumesSelectedMethod: 'passed',
     askStreaming: 'passed', askNonStreaming: 'passed', legacyStreaming: 'passed', continuation: 'passed', version: manifest.version }));
 } finally {
+  if (process.env.WEBBRAIN_FIREFOX_DEBUG) console.error(output.slice(-2000));
   await session?.close();
   if (processHandle.exitCode === null) {
     const stopped = new Promise(resolve => processHandle.once('exit', resolve));
@@ -280,5 +288,5 @@ try {
   }
   server.closeAllConnections();
   await new Promise(resolve => server.close(resolve));
-  await fs.rm(profile, { recursive: true, force: true });
+  await fs.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
 }

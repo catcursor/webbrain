@@ -1,6 +1,7 @@
+import { dictationCopy } from './locales/dictation-copy.mjs';
 import { decisionEnglish, decisionTranslations } from './locales/decision-copy.mjs';
 // Minimal i18n for WebBrain extension pages (sidepanel, settings, traces).
-// Sync reads from localStorage so translations apply before first paint.
+// Reuse the page cache synchronously after the initial language choice.
 // Works identically in Chrome MV3 and Firefox MV2.
 
 import en from './locales/en.js';
@@ -10,9 +11,13 @@ import { quotaTranslations } from './locales/compass-quota-copy.mjs';
 import { memcodeEnglish } from './locales/memcode-copy.mjs';
 import { captchaEnglish, captchaTranslations } from './locales/captcha-copy.mjs';
 import { composerDeliveryTranslations } from './locales/composer-delivery-copy.mjs';
+import { settingsPresetsEnglish, settingsPresetsTranslations } from './locales/settings-presets-copy.mjs';
+import { settingsLayoutEnglish, settingsLayoutTranslations } from './locales/settings-layout-copy.mjs';
+import { flashcardTranslations } from './locales/flashcards-copy.mjs';
 import { permissionSkipTranslations } from './locales/permission-skip-copy.mjs';
 import { cloudBridgeTranslations } from './locales/cloud-bridge-copy.mjs';
 import { safeSocialEnglish, safeSocialTranslations } from './locales/safesocial-copy.mjs';
+import { responseShareEnglish, responseShareTranslations } from './locales/response-share-copy.mjs';
 import es from './locales/es.js';
 import fr from './locales/fr.js';
 import tr from './locales/tr.js';
@@ -35,28 +40,47 @@ import bn from './locales/bn.js';
 import fa from './locales/fa.js';
 import nl from './locales/nl.js';
 import de from './locales/de.js';
+import az from './locales/az.js';
+import bg from './locales/bg.js';
+import el from './locales/el.js';
+import ka from './locales/ka.js';
+import ku from './locales/ku.js';
+import ro from './locales/ro.js';
 import { providerGuideEnglish, providerGuideTranslations } from './locales/provider-guide-copy.mjs';
-import { pdfViewerEnglish } from './locales/pdf-viewer-copy.mjs';
+import { pdfViewerEnglish, pdfViewerTranslations } from './locales/pdf-viewer-copy.mjs';
+import { inPageOverlayEnglish, inPageOverlayTranslations } from './locales/in-page-overlay-copy.mjs';
+import { setRecommendedActionsTranslator } from './recommended-actions-i18n.js';
 
-const DICTS = Object.fromEntries(Object.entries({ en, es, fr, tr, zh, ru, uk, ar, ja, ko, id, th, ms, tl, pl, he, hi, pt, vi, bn, fa, nl, de })
+const DICTS = Object.fromEntries(Object.entries({ en, es, fr, tr, zh, ru, uk, ar, ja, ko, id, th, ms, tl, pl, he, hi, pt, vi, bn, fa, nl, de, az, bg, el, ka, ku, ro })
   .map(([code, dict]) => [code, {
     ...dict,
+    ...dictationCopy(code),
     ...feedbackTranslations[code],
     ...(composerDeliveryTranslations[code] || {}),
     ...(permissionSkipTranslations[code] || {}),
+    ...(flashcardTranslations[code] || {}),
     ...(cloudBridgeTranslations[code] || {}),
     ...quotaTranslations[code],
     'sp.subscribe.allowance_used': quotaTranslations[code]['quota.used'],
     ...memcodeEnglish,
     ...providerGuideEnglish,
     ...pdfViewerEnglish,
+    ...inPageOverlayEnglish,
     ...safeSocialEnglish,
+    ...responseShareEnglish,
     ...captchaEnglish,
+    ...settingsPresetsEnglish,
+    ...settingsLayoutEnglish,
     ...decisionEnglish,
     ...(decisionTranslations[code] || {}),
     ...(captchaTranslations[code] || {}),
+    ...(settingsPresetsTranslations[code] || {}),
+    ...(settingsLayoutTranslations[code] || {}),
     ...(safeSocialTranslations[code] || {}),
+    ...(responseShareTranslations[code] || {}),
     ...(providerGuideTranslations[code] || {}),
+    ...(pdfViewerTranslations[code] || {}),
+    ...(inPageOverlayTranslations[code] || {}),
     ...(code === 'zh' ? selfHostedChinese : {}),
   }]));
 const LS_KEY = 'wbLocale';
@@ -68,20 +92,26 @@ export const LANGUAGES = [
   { code: 'zh', label: '中文', englishLabel: 'Chinese', flagCode: 'cn' },
   // English and Chinese stay pinned first; the rest are sorted by English name.
   { code: 'ar', label: 'العربية', englishLabel: 'Arabic', flagCode: 'sa' },
+  { code: 'az', label: 'Azərbaycanca', englishLabel: 'Azerbaijani', flagCode: 'az' },
   { code: 'bn', label: 'বাংলা', englishLabel: 'Bengali', flagCode: 'bd' },
+  { code: 'bg', label: 'Български', englishLabel: 'Bulgarian', flagCode: 'bg' },
   { code: 'nl', label: 'Nederlands', englishLabel: 'Dutch', flagCode: 'nl' },
   { code: 'tl', label: 'Filipino', englishLabel: 'Filipino', flagCode: 'ph' },
   { code: 'fr', label: 'Français', englishLabel: 'French', flagCode: 'fr' },
+  { code: 'ka', label: 'ქართული', englishLabel: 'Georgian', flagCode: 'ge' },
   { code: 'de', label: 'Deutsch', englishLabel: 'German', flagCode: 'de' },
+  { code: 'el', label: 'Ελληνικά', englishLabel: 'Greek', flagCode: 'gr' },
   { code: 'he', label: 'עברית', englishLabel: 'Hebrew', flagCode: 'il' },
   { code: 'hi', label: 'हिन्दी', englishLabel: 'Hindi', flagCode: 'in' },
   { code: 'id', label: 'Bahasa Indonesia', englishLabel: 'Indonesian', flagCode: 'id' },
   { code: 'ja', label: '日本語', englishLabel: 'Japanese', flagCode: 'jp' },
   { code: 'ko', label: '한국어', englishLabel: 'Korean', flagCode: 'kr' },
+  { code: 'ku', label: 'Kurdî', englishLabel: 'Kurdish (Kurmanji)', flagCode: 'ku' },
   { code: 'ms', label: 'Bahasa Melayu', englishLabel: 'Malay', flagCode: 'my' },
   { code: 'fa', label: 'فارسی', englishLabel: 'Persian', flagCode: 'ir' },
   { code: 'pl', label: 'Polski', englishLabel: 'Polish', flagCode: 'pl' },
   { code: 'pt', label: 'Português', englishLabel: 'Portuguese', flagCode: 'br' },
+  { code: 'ro', label: 'Română', englishLabel: 'Romanian', flagCode: 'ro' },
   { code: 'ru', label: 'Русский', englishLabel: 'Russian', flagCode: 'ru' },
   { code: 'es', label: 'Español', englishLabel: 'Spanish', flagCode: 'es' },
   { code: 'th', label: 'ไทย', englishLabel: 'Thai', flagCode: 'th' },
@@ -90,46 +120,55 @@ export const LANGUAGES = [
   { code: 'vi', label: 'Tiếng Việt', englishLabel: 'Vietnamese', flagCode: 'vn' },
 ];
 
-function detect() {
+// Chromium shells can expose a partial browser namespace alongside chrome.
+const { browser, chrome } = globalThis;
+const localeWriter = typeof browser?.storage?.local?.set === 'function' ? browser.storage.local : chrome?.storage?.local;
+const localeReader = typeof browser?.storage?.local?.get === 'function' ? browser.storage.local : chrome?.storage?.local;
+const storageChanges = typeof browser?.storage?.onChanged?.addListener === 'function'
+  ? browser.storage.onChanged : chrome?.storage?.onChanged;
+const LOCALE_TIMEOUT_MS = 1500;
+
+function supportedLocale(tag) {
+  const language = String(tag || '').trim().toLowerCase().split(/[-_]/, 1)[0];
+  // Chrome uses "fil" for Filipino. WebBrain's existing dictionary is "tl".
+  const code = language === 'fil' ? 'tl' : language;
+  return Object.hasOwn(DICTS, code) ? code : '';
+}
+
+function cachedLocale() {
   try {
-    const saved = localStorage.getItem(LS_KEY);
-    if (saved && DICTS[saved]) return saved;
+    return supportedLocale(localStorage.getItem(LS_KEY));
+  } catch { return ''; }
+}
+
+// Migrate the former automatic English preference once. Keep subsequent
+// explicit choices and never let a slow storage read replace one.
+async function initialLocale() {
+  let timer, stored;
+  try {
+    stored = await Promise.race([
+      localeReader?.get({ wbLocale: '', selfHostedChineseUiV1: false }),
+      new Promise(resolve => { timer = setTimeout(resolve, LOCALE_TIMEOUT_MS); }),
+    ]);
   } catch { /* storage denied */ }
-  return DEFAULT_UI_LOCALE;
+  finally { clearTimeout(timer); }
+  if (!stored) return cachedLocale() || DEFAULT_UI_LOCALE;
+  const saved = supportedLocale(stored.wbLocale);
+  const locale = stored.selfHostedChineseUiV1 === true
+    ? saved || cachedLocale() || DEFAULT_UI_LOCALE
+    : DEFAULT_UI_LOCALE;
+  try { localStorage.setItem(LS_KEY, locale); } catch { /* storage denied */ }
+  if (stored.selfHostedChineseUiV1 !== true || saved !== locale) void writeLocale(locale);
+  return locale;
 }
 
-function persistDetectedLocaleIfUnset(code) {
-  if (!code || !DICTS[code]) return;
+async function writeLocale(code) {
   try {
-    const saved = localStorage.getItem(LS_KEY);
-    if (!saved || !DICTS[saved]) localStorage.setItem(LS_KEY, code);
-  } catch { /* ignore */ }
-  try {
-    const api = (typeof browser !== 'undefined' && browser?.storage) ? browser : (typeof chrome !== 'undefined' ? chrome : null);
-    const get = api?.storage?.local?.get;
-    const set = api?.storage?.local?.set;
-    if (typeof get !== 'function' || typeof set !== 'function') return;
-    Promise.resolve(get.call(api.storage.local, { wbLocale: '', selfHostedChineseUiV1: false })).then((stored) => {
-      // Apply the personal build's Chinese default once, including upgrades
-      // that previously saved the browser's English locale automatically.
-      const saved = String(stored?.wbLocale || '').trim();
-      const preferred = stored?.selfHostedChineseUiV1 === true && DICTS[saved] ? saved : DEFAULT_UI_LOCALE;
-      try { localStorage.setItem(LS_KEY, preferred); } catch { /* ignore */ }
-      if (preferred !== currentLocale) {
-        currentLocale = preferred;
-        if (typeof document !== 'undefined') {
-          applyDOMTranslations(document);
-          document.dispatchEvent(new CustomEvent('wb-locale-changed', { detail: { code: preferred } }));
-        }
-      }
-      if (stored?.selfHostedChineseUiV1 === true && saved === preferred) return;
-      return set.call(api.storage.local, { wbLocale: preferred, selfHostedChineseUiV1: true });
-    }).catch(() => {});
-  } catch { /* ignore */ }
+    await localeWriter?.set?.({ wbLocale: code, selfHostedChineseUiV1: true });
+  } catch { /* storage denied */ }
 }
 
-let currentLocale = detect();
-persistDetectedLocaleIfUnset(currentLocale);
+let currentLocale = await initialLocale();
 
 export function getLocale() {
   return currentLocale;
@@ -140,10 +179,7 @@ export async function setLocale(code) {
   currentLocale = code;
   try { localStorage.setItem(LS_KEY, code); } catch { /* ignore */ }
   // Mirror to browser storage so other extension pages pick it up.
-  try {
-    const api = (typeof browser !== 'undefined' && browser?.storage) ? browser : (typeof chrome !== 'undefined' ? chrome : null);
-    await api?.storage?.local?.set?.({ wbLocale: code });
-  } catch { /* ignore */ }
+  await writeLocale(code);
   applyDOMTranslations(document);
   document.dispatchEvent(new CustomEvent('wb-locale-changed', { detail: { code } }));
 }
@@ -158,6 +194,7 @@ export function t(key, params) {
   }
   return s;
 }
+setRecommendedActionsTranslator(t);
 
 export function translationsForKey(key) {
   const fallback = DICTS.en[key];
@@ -191,8 +228,7 @@ export function applyDOMTranslations(root) {
 
 // Cross-page sync: if another page changes the locale, reflect it here too.
 try {
-  const api = (typeof browser !== 'undefined' && browser?.storage) ? browser : (typeof chrome !== 'undefined' ? chrome : null);
-  api?.storage?.onChanged?.addListener?.((changes, area) => {
+  storageChanges?.addListener?.((changes, area) => {
     if (area !== 'local' || !changes.wbLocale) return;
     const code = changes.wbLocale.newValue;
     if (code && DICTS[code] && code !== currentLocale) {

@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
   "name": "WebBrain",
-  "version": "46.0.6",
-  "description": "Open-source AI browser agent — chat with pages, automate tasks, multi-provider LLM support.",
+  "version": "57.0.10",
+  "default_locale": "en",
+  "description": "__MSG_extDescription__",
   "permissions": [
     "sidePanel",
     "activeTab",
@@ -91,20 +92,18 @@
         "src/content/rich-text-toolbar-heuristic.js",
         "src/content/accessibility-tree.js",
         "src/content/teacher-capture.js",
+        "src/content/whatsapp-phone.js",
         "src/content/chat-observation.js",
         "src/content/content.js",
         "src/content/agent-visual-indicator.js",
+        "src/content/overlay-ui.js",
         "src/content/ollama-launch-handoff.js"
       ],
       "run_at": "document_idle"
     },
     {
-      "matches": [
-        "<all_urls>"
-      ],
-      "js": [
-        "src/content/selection-shortcut.js"
-      ],
+      "matches": ["<all_urls>"],
+      "js": ["src/content/page-reader.js", "src/content/selection-shortcut.js"],
       "run_at": "document_start"
     },
     {
@@ -168,7 +167,10 @@
       "suggested_key": {
         "default": "Alt+Shift+W"
       },
-      "description": "Open WebBrain panel"
+      "description": "Open WebBrain overlay or side panel"
+    },
+    "overlay-voice": {
+      "description": "Start WebBrain voice input on this page"
     },
     "decrease-ui-scale": {
       "suggested_key": {
@@ -191,19 +193,8 @@
   },
   "web_accessible_resources": [
     {
-      "resources": [
-        "src/content/autoconsent-runtime.js",
-        "vendor/autoconsent/autoconsent.esm.js",
-        "vendor/pdfjs/index.mjs",
-        "vendor/pdfjs/worker.mjs",
-        "vendor/pdfjs/compat.mjs",
-        "vendor/pdfjs/pdf.mjs",
-        "vendor/pdfjs/pdf.worker.mjs",
-        "skills/*"
-      ],
-      "matches": [
-        "<all_urls>"
-      ]
+      "resources": ["icons/icon128.png", "src/content/autoconsent-runtime.js", "vendor/autoconsent/autoconsent.esm.js", "vendor/pdfjs/index.mjs", "vendor/pdfjs/worker.mjs", "vendor/pdfjs/compat.mjs", "vendor/pdfjs/pdf.mjs", "vendor/pdfjs/pdf.worker.mjs", "skills/*"],
+      "matches": ["<all_urls>"]
     }
   ]
 }

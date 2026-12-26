@@ -1,9 +1,11 @@
 import { createRequestDeadline, readResponseText, responseAbortError } from './response-body.js';
+import { researchHighlights } from './research-highlights.js';
 import { prepareAuthenticatedDownload, createAuthenticatedDownloadJobs, createDiskDownloadStore } from './download-staging.js';
 import { isMastodonPublicMediaUrl } from '../agent/public-media-url.js';
 import { isKnownMastodonHost } from '../agent/adapters.js';
 import { firefoxRestrictedDomainFailure } from '../firefox-restricted-domains.js';
 import { filenameInConfiguredDownloadDirectory } from '../download-directory.js';
+import { getDomain as publicSuffixListDomain } from '../../vendor/tldts/index.esm.min.js';
 
 /**
  * Network & download tools for the WebBrain agent (Firefox).
@@ -58,9 +60,6 @@ const FETCH_TEXT_MAX_LIMIT = 7000;
 const FETCH_RESULT_MAX_CHARS = 8000;
 const FETCH_FIND_MAX_MATCHES = 20;
 const FETCH_FIND_CONTEXT_CHARS = 120;
-// Other network helpers keep their existing generous one-shot caps.
-const FETCH_TEXT_LIMIT = 192000;
-const FETCH_JSON_LIMIT = 96000;
 const PAGE_SOURCE_DEFAULT_LIMIT = 6000;
 const PAGE_SOURCE_MIN_LIMIT = 1000;
 const PAGE_SOURCE_MAX_LIMIT = 7000;
@@ -81,27 +80,35 @@ function fetchTextWindow(source, opts = {}, field = 'text') {
   const originalLength = text.length;
   const find = String(opts.find ?? '').trim().slice(0, 200);
   if (find) {
-    const haystack = text.toLowerCase();
-    const needle = find.toLowerCase();
+    // Match on the original text: lowercasing a page can change its length
+    // (for example İ), which would move every subsequent reported offset.
+    const literal = new RegExp(find.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
     const matches = [];
-    let index = haystack.indexOf(needle);
-    while (index >= 0 && matches.length < FETCH_FIND_MAX_MATCHES) {
+    let line = 1;
+    let newline = text.indexOf('\n');
+    let match;
+    while ((match = literal.exec(text)) && matches.length < FETCH_FIND_MAX_MATCHES) {
+      const index = match.index;
       const start = Math.max(0, index - FETCH_FIND_CONTEXT_CHARS);
-      const end = Math.min(text.length, index + needle.length + FETCH_FIND_CONTEXT_CHARS);
-      const line = 1 + (text.slice(0, index).match(/\n/g) || []).length;
+      const end = Math.min(text.length, literal.lastIndex + FETCH_FIND_CONTEXT_CHARS);
+      while (newline >= 0 && newline < index) {
+        line++;
+        newline = text.indexOf('\n', newline + 1);
+      }
       matches.push({
         offset: index,
         line,
         text: text.slice(start, end).replace(/\s+/g, ' ').trim(),
       });
-      index = haystack.indexOf(needle, index + Math.max(1, needle.length));
     }
-    const matchesTruncated = index >= 0;
+    const matchesTruncated = !!match;
     return {
       find,
       matches,
       matchCount: matches.length,
       matchesTruncated,
+      // A complete set of search hits still covers only excerpts of the page.
+      partial: true,
       originalLength,
       nextOffset: null,
       hasMore: false,
@@ -134,22 +141,34 @@ function fetchTextWindow(source, opts = {}, field = 'text') {
   };
 }
 
-function constrainFetchTextResult(result, field, maxResultChars = FETCH_RESULT_MAX_CHARS) {
+export function constrainFetchTextResult(result, field = 'text', maxResultChars = FETCH_RESULT_MAX_CHARS) {
+  if (JSON.stringify(result).length <= maxResultChars) return result;
+
+  // Prefer one intact search hit or a usable text window over oversized
+  // auxiliary data. Never shorten URLs into different destinations.
+  if (result.links?.length) {
+    result = { ...result, links: result.links.slice() };
+    while (result.links.length && JSON.stringify(result).length > maxResultChars) result.links.pop();
+    if (JSON.stringify(result).length <= maxResultChars) return result;
+  }
+  const minimum = Array.isArray(result.matches)
+    ? { ...result, matches: result.matches.slice(0, 1) }
+    : { ...result, [field]: String(result[field] ?? '').slice(0, FETCH_FIND_CONTEXT_CHARS) };
+  for (const key of ['title', 'contentType', 'url', 'highlights']) {
+    if (JSON.stringify(minimum).length <= maxResultChars) break;
+    if (!minimum[key]) continue;
+    delete minimum[key];
+    minimum[key + 'Omitted'] = true;
+    result = { ...result, [key]: undefined, [key + 'Omitted']: true };
+  }
   if (JSON.stringify(result).length <= maxResultChars) return result;
 
   if (Array.isArray(result.matches)) {
-    const fitted = {
-      ...result,
-      matches: result.matches.map(match => ({
-        ...match,
-        text: String(match.text || '').slice(0, 180),
-      })),
-    };
-    while (fitted.matches.length && JSON.stringify(fitted).length > maxResultChars) {
+    const fitted = { ...result, matches: result.matches.slice(), matchesTruncated: true, truncated: true };
+    while (fitted.matches.length > 1 && JSON.stringify(fitted).length > maxResultChars) {
       fitted.matches.pop();
     }
-    fitted.matchesTruncated = result.matchesTruncated || fitted.matchCount > fitted.matches.length;
-    fitted.truncated = fitted.matchesTruncated;
+    fitted.matchCount = fitted.matches.length;
     return fitted;
   }
 
@@ -206,7 +225,8 @@ function safeFetchResponseMetadata(headers) {
  * Returns { ok: true } if the URL is safe, or { ok: false, error } otherwise.
  *
  * Two tiers of blocks:
- *   - ALWAYS-BLOCKED: non-http schemes, cloud-metadata IPs/hostnames,
+ *   - ALWAYS-BLOCKED: non-http schemes, cloud-metadata IPs/hostnames
+ *     (including the IPv6 metadata addresses inside fc00::/7),
  *     link-local IPv6, multicast/reserved, *.internal/*.local. Never relaxed.
  *   - LOCAL-NETWORK: loopback, RFC1918, unique-local IPv6, `localhost`,
  *     *.localhost. Relaxed when opts.allowLocalNetwork is true.
@@ -224,6 +244,9 @@ export function validateFetchUrl(rawUrl, opts = {}) {
 
   let host = (u.hostname || '').toLowerCase();
   if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
+  // A trailing dot names the same DNS host (localhost. is localhost), and
+  // URL.hostname keeps it, so drop it before the hostname checks.
+  host = host.replace(/\.+$/, '');
   if (!host) return { ok: false, error: 'URL has no hostname.' };
 
   const ALWAYS_BLOCKED_HOSTS = new Set([
@@ -266,6 +289,19 @@ export function validateFetchUrl(rawUrl, opts = {}) {
     }
     if (host === '::') {
       return { ok: false, error: `Blocked unspecified IPv6: ${host}` };
+    }
+    // Always-blocked IPv6 cloud metadata. These addresses sit inside
+    // unique-local fc00::/7, which local-network access relaxes below.
+    // URL.hostname has already compressed and lowercased the address, so
+    // one spelling per endpoint matches every way of writing it.
+    const CLOUD_METADATA_IPV6 = new Set([
+      'fd00:ec2::254', // AWS instance metadata (IMDS)
+      'fd00:ec2::23',  // AWS EKS Pod Identity agent
+      'fd20:ce::254',  // Google Cloud metadata server
+      'fd00:c1::a9fe:a9fe', // Oracle Cloud metadata (cloud-init's Oracle datasource)
+    ]);
+    if (CLOUD_METADATA_IPV6.has(host)) {
+      return { ok: false, error: `Blocked cloud metadata IPv6: ${host}` };
     }
     if (!allowLocal) {
       const localHint = ' (enable "Allow agent to access local network" in settings to permit)';
@@ -338,17 +374,20 @@ function blockedAddressError(url, reason) {
  * Resolve the URL's hostname before sending and refuse it when any answer is
  * blocked: the browser may connect to any of them. A failed lookup is left
  * to the request itself, since a configured proxy may still reach the host;
- * the response address check still applies.
+ * the response address check still applies. Strict callers require a nonempty,
+ * validated DNS answer before trusting a proxy that hides the destination IP.
  */
-async function resolvedHostFailure(rawUrl, allowLocal) {
-  if (typeof globalThis.browser?.dns?.resolve !== 'function') return null;
+export async function resolvedHostFailure(rawUrl, allowLocal, { requireAddress = false } = {}) {
+  const unverified = requireAddress ? 'Cannot verify the PDF destination resolved address.' : null;
   let host;
-  try { host = new URL(rawUrl).hostname; } catch (_) { return null; }
+  try { host = new URL(rawUrl).hostname; } catch (_) { return unverified; }
   // IP literals were already classified by validateFetchUrl().
   if (!host || host.startsWith('[') || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return null;
+  if (typeof globalThis.browser?.dns?.resolve !== 'function') return unverified;
   let record;
-  try { record = await globalThis.browser.dns.resolve(host); } catch (_) { return null; }
-  for (const address of record?.addresses || []) {
+  try { record = await globalThis.browser.dns.resolve(host); } catch (_) { return unverified; }
+  if (!record?.addresses?.length) return unverified;
+  for (const address of record.addresses) {
     const check = validateResolvedAddress(address, { allowLocalNetwork: allowLocal });
     if (!check.ok) return blockedAddressError(rawUrl, check.error);
   }
@@ -360,10 +399,11 @@ async function resolvedHostFailure(rawUrl, allowLocal) {
  * names the request or tab an event belongs to (null to ignore it). Returns
  * null when webRequest is unavailable.
  */
-function watchResponseAddresses(filter, keyOf, allowLocal) {
+function watchResponseAddresses(filter, keyOf, allowLocal, requireAddress = false, proxyDestinationVerified = false) {
   const webRequest = globalThis.browser?.webRequest;
   if (RESPONSE_ADDRESS_EVENTS.some(name => typeof webRequest?.[name]?.addListener !== 'function')) return null;
   const seen = new Set();
+  const verified = new Set();
   const failures = new Map();
   const waiters = new Set();
   const listener = (details) => {
@@ -373,9 +413,13 @@ function watchResponseAddresses(filter, keyOf, allowLocal) {
     // A proxied request reports the proxy's address, not the destination's;
     // only the DNS check before sending applies to it.
     const proxied = details.proxyInfo && details.proxyInfo.type !== 'direct';
+    // Strict PDF reads may accept a proxy event only after the caller has
+    // validated every destination DNS answer (or the literal URL address).
+    if (proxied && proxyDestinationVerified) verified.add(key);
     if (details.ip && !proxied && !failures.has(key)) {
       const check = validateResolvedAddress(details.ip, { allowLocalNetwork: allowLocal });
       if (!check.ok) failures.set(key, blockedAddressError(details.url, check.error));
+      else verified.add(key);
     }
     for (const wake of waiters) wake();
   };
@@ -394,15 +438,17 @@ function watchResponseAddresses(filter, keyOf, allowLocal) {
     // fetch() and webRequest events are delivered separately, so fetch() can
     // resolve before the response's event arrives. Wait briefly for it.
     async settledFailure(key, timeoutMs = RESPONSE_ADDRESS_WAIT_MS) {
-      if (!seen.has(key)) {
+      const settled = () => requireAddress ? verified.has(key) || failures.has(key) : seen.has(key);
+      if (!settled()) {
         await new Promise((resolve) => {
           const done = () => { clearTimeout(timer); waiters.delete(wake); resolve(); };
-          const wake = () => { if (seen.has(key)) done(); };
+          const wake = () => { if (settled()) done(); };
           const timer = setTimeout(done, timeoutMs);
           waiters.add(wake);
         });
       }
-      return failures.get(key) || null;
+      return failures.get(key) || (requireAddress && !verified.has(key)
+        ? 'Cannot verify the PDF response resolved address.' : null);
     },
     close() {
       for (const name of added) {
@@ -414,24 +460,28 @@ function watchResponseAddresses(filter, keyOf, allowLocal) {
 
 // The extension's own background fetch: tab -1, keyed by its URL (webRequest
 // reports URLs without the fragment).
-function watchFetchAddresses(url, allowLocal) {
+export function watchFetchAddresses(url, allowLocal, { requireAddress = false, proxyDestinationVerified = false } = {}) {
   let target;
   try {
     const u = new URL(url);
     u.hash = '';
     target = u.href;
   } catch (_) { return null; }
-  return watchResponseAddresses({ tabId: -1 }, d => (d.url === target ? 'fetch' : null), allowLocal);
+  return watchResponseAddresses({ tabId: -1 }, d => (d.url === target ? 'fetch' : null), allowLocal, requireAddress, proxyDestinationVerified);
 }
 
 // ─── Same-eTLD+1 cookie policy ──────────────────────────────────────────
 
 /**
- * Best-effort registrable-domain (eTLD+1) extractor. Used to decide whether
- * an agent-driven fetch should attach the user's cookies. See chrome's copy
- * for the full rationale.
+ * Registrable-domain (eTLD+1) extractor, from the Public Suffix List bundled
+ * in vendor/tldts (private section included). Used to decide whether an
+ * agent-driven fetch should attach the user's cookies. A host the list gives
+ * no registrable domain for is returned whole, so it matches only itself.
+ * SUPPLEMENTAL_PUBLIC_SUFFIXES (the former hard-coded list plus
+ * app.github.dev) is a floor under the list: the longer result wins.
+ * See chrome's copy for the full rationale.
  */
-const KNOWN_MULTI_LABEL_TLDS = new Set([
+const SUPPLEMENTAL_PUBLIC_SUFFIXES = new Set([
   'co.uk', 'co.jp', 'co.kr', 'co.nz', 'co.za', 'co.in', 'co.il', 'co.th',
   'com.au', 'com.br', 'com.cn', 'com.mx', 'com.tr', 'com.sg', 'com.hk',
   'com.tw', 'com.ar', 'com.co', 'com.pe', 'com.ph', 'com.my', 'com.vn',
@@ -439,26 +489,37 @@ const KNOWN_MULTI_LABEL_TLDS = new Set([
   'ac.uk', 'ac.jp', 'ac.in', 'ac.kr',
   'org.uk', 'org.au', 'org.nz',
   'net.au', 'net.uk',
+  // github.dev, glitch.me and netlify.com are not on the bundled list.
+  // app.github.dev holds Codespaces forwarded ports, one per codespace.
   'github.io', 'gitlab.io',
   'netlify.app', 'netlify.com',
   'vercel.app',
   'pages.dev', 'workers.dev',
   'herokuapp.com', 'firebaseapp.com', 'web.app', 'glitch.me',
   'cloudfront.net', 'azurewebsites.net',
-  'r2.dev', 'github.dev',
+  'r2.dev', 'github.dev', 'app.github.dev',
 ]);
+
+function supplementalRegistrableDomain(lower) {
+  const labels = lower.split('.');
+  // Longest listed suffix first, so x.app.github.dev is its own site.
+  for (let i = 1; i < labels.length; i++) {
+    if (SUPPLEMENTAL_PUBLIC_SUFFIXES.has(labels.slice(i).join('.'))) return labels.slice(i - 1).join('.');
+  }
+  return '';
+}
 
 export function registrableDomain(host) {
   if (!host) return host;
-  const lower = String(host).toLowerCase();
+  let lower = String(host).toLowerCase();
+  // A trailing dot names the same DNS host. Left on, the lookup would reduce
+  // example.com. and other.com. alike to "com.".
+  while (lower.endsWith('.')) lower = lower.slice(0, -1);
   if (lower.includes(':') || /^\d+\.\d+\.\d+\.\d+$/.test(lower)) return lower;
-  const parts = lower.split('.');
-  if (parts.length < 2) return lower;
-  const last2 = parts.slice(-2).join('.');
-  if (parts.length >= 3 && KNOWN_MULTI_LABEL_TLDS.has(last2)) {
-    return parts.slice(-3).join('.');
-  }
-  return last2;
+  const fromList = publicSuffixListDomain(lower, { allowPrivateDomains: true, extractHostname: false }) || lower;
+  const fromFloor = supplementalRegistrableDomain(lower);
+  // Both are label suffixes of the host, so the longer one is the stricter.
+  return fromFloor.length > fromList.length ? fromFloor : fromList;
 }
 
 // ─── Allow-local-network setting (cached) ───────────────────────────────
@@ -1975,7 +2036,7 @@ function networkRequestDeadline(ctx = {}) {
   return createRequestDeadline({ signal: ctx.signal, timeoutMs });
 }
 
-function rejectNetworkRedirect(res) {
+export function rejectNetworkRedirect(res) {
   if (res?.type === 'opaqueredirect' || isHttpRedirectStatus(res?.status)) {
     throw new Error('Redirect was not followed because its target cannot be validated before sending the request. Use an explicit destination URL.');
   }
@@ -2337,6 +2398,150 @@ const BACKGROUND_TAB_RETRIEVAL = Object.freeze({
   activeTabChanged: false,
 });
 
+// Fit the rendered page before the generic tool-result cap. Excerpts are
+// supplemental: nextOffset always follows the contiguous text window.
+export function fitResearchResult(result, opts = {}) {
+  const text = String(result.text ?? '');
+  const url = String(result.url ?? '');
+  const title = String(result.title ?? '');
+  const links = Array.isArray(result.links) ? result.links : [];
+  const page = {
+    success: true,
+    ...BACKGROUND_TAB_RETRIEVAL,
+    // A giant URL must not crowd out the read or become a different URL.
+    ...(url.length <= 2048 && JSON.stringify(url).length <= 2048 ? { url } : { urlOmitted: true }),
+    title: title.slice(0, 256),
+    ...fetchTextWindow(text, opts),
+    originalLinkCount: links.length,
+    links: [],
+  };
+  if (page.offset === 0 && opts.maxChars == null
+      && (page.hasMore || JSON.stringify(page).length > FETCH_RESULT_MAX_CHARS)) {
+    const highlights = researchHighlights(text, 2300);
+    if (highlights && JSON.stringify(highlights).length <= 2600) page.highlights = highlights;
+  }
+  // Leave a little space for follow-up links on the initial overview. On
+  // explicit reads and searches, fill the requested window before any links.
+  const distinct = new Map();
+  let linkChars = 0;
+  for (const link of links) {
+    if (!link?.href || link.href.length > FETCH_RESULT_MAX_CHARS || distinct.has(link.href)) continue;
+    const size = JSON.stringify(link).length;
+    distinct.set(link.href, { link, size });
+    linkChars += size + 1;
+    if (distinct.size === 30) break;
+  }
+  const reserve = page.offset === 0 && page.hasMore && opts.maxChars == null ? Math.min(1200, linkChars) : 0;
+  const fitted = constrainFetchTextResult(page, 'text', FETCH_RESULT_MAX_CHARS - reserve);
+  let room = FETCH_RESULT_MAX_CHARS - JSON.stringify(fitted).length;
+  for (const { link, size: chars } of distinct.values()) {
+    const size = chars + (fitted.links.length ? 1 : 0);
+    if (size > room) continue;
+    fitted.links.push(link);
+    room -= size;
+  }
+  return fitted;
+}
+
+// What a run keeps of its successful fetch_url and research_url reads, from
+// the flags above: how each site was read and how many times. Only the host:
+// a fetched URL's path or query can carry a token. Only a direct GET is a
+// fetch_url read: a HEAD reads no content, and a write (any other method) or
+// a captured API replay, which may be one, is no read.
+// Returns `reads` itself when this result was no such read.
+const BACKGROUND_READ_SITES = 20;
+export function recordBackgroundRead(reads, name, args, result) {
+  if (result?.success !== true || result.activeTabChanged !== false) return reads;
+  const directGet = String(args?.method || 'GET').trim().toUpperCase() === 'GET'
+    && !(args?.replayRequestId || args?.apiReplayRequestId || result.replayContext);
+  const retrieval = name === 'fetch_url' && directGet && result.retrieval === 'background_fetch' && result.visibleTabOpened === false ? 'background_fetch'
+    : name === 'research_url' && result.retrieval === 'background_tab' && result.backgroundTabActivated === false ? 'background_tab' : '';
+  let host = '';
+  try {
+    const url = new URL(String(result.url || ''));
+    if (url.protocol === 'http:' || url.protocol === 'https:') host = url.hostname;
+  } catch {}
+  if (!retrieval || !host) return reads;
+  const list = Array.isArray(reads) ? reads : [];
+  const index = list.findIndex(read => read.retrieval === retrieval && read.host === host);
+  if (index >= 0) return list.map((read, i) => i === index ? { ...read, count: read.count + 1 } : read);
+  return list.length < BACKGROUND_READ_SITES ? [...list, { retrieval, host, count: 1 }] : list;
+}
+
+// The line a final answer gets when the request said how pages were to be
+// opened or read (agent.js, done): what this run's background reads did, by
+// site, in the order the sites were first read. Empty without such a read.
+// A fetch leaves the active tab alone, but the run may not have: the line
+// says so only when the caller knows nothing else in the run may have
+// changed that tab (completion-invariant.js changedRunTab). A research_url
+// tab's close is requested, not confirmed, and the line says just that.
+export function backgroundReadNote(reads, { activeTabUnchanged = false } = {}) {
+  const list = Array.isArray(reads) ? reads : [];
+  const sites = hosts => {
+    const shown = hosts.length > 3 ? [...hosts.slice(0, 2), `${hosts.length - 2} other sites`] : hosts;
+    return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}` : shown[0];
+  };
+  const fetched = list.filter(read => read?.retrieval === 'background_fetch').map(read => read.host);
+  const tabbed = list.filter(read => read?.retrieval === 'background_tab');
+  const tabs = tabbed.reduce((sum, read) => sum + (Number(read.count) || 1), 0);
+  const lines = [];
+  if (fetched.length) {
+    lines.push(`Read in the background from ${sites(fetched)}: fetched directly, without opening a tab${activeTabUnchanged === true ? ' or changing your active tab' : ''}.`);
+  }
+  if (tabbed.length) {
+    lines.push(tabs === 1
+      ? `Read in a background tab from ${sites(tabbed.map(read => read.host))}, which was never brought to the front and which WebBrain asked the browser to close after reading.`
+      : `Read in background tabs from ${sites(tabbed.map(read => read.host))}, which were never brought to the front and which WebBrain asked the browser to close after reading.`);
+  }
+  return lines.join(' ');
+}
+
+export const MAX_CONCURRENT_RESEARCH_TABS = 4;
+let _activeResearchTabs = 0;
+const _researchTabWaiters = [];
+
+function acquireResearchTabSlot(abortSignal) {
+  if (abortSignal?.aborted) {
+    return Promise.reject(Object.assign(new Error('research_url aborted'), { name: 'AbortError' }));
+  }
+  if (_activeResearchTabs < MAX_CONCURRENT_RESEARCH_TABS) {
+    _activeResearchTabs += 1;
+    let released = false;
+    return Promise.resolve(() => {
+      if (released) return;
+      released = true;
+      _activeResearchTabs = Math.max(0, _activeResearchTabs - 1);
+      while (_researchTabWaiters.length > 0 && _activeResearchTabs < MAX_CONCURRENT_RESEARCH_TABS) {
+        const next = _researchTabWaiters.shift();
+        next();
+      }
+    });
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      const idx = _researchTabWaiters.indexOf(grant);
+      if (idx >= 0) _researchTabWaiters.splice(idx, 1);
+      reject(Object.assign(new Error('research_url aborted'), { name: 'AbortError' }));
+    };
+    const grant = () => {
+      abortSignal?.removeEventListener?.('abort', onAbort);
+      _activeResearchTabs += 1;
+      let released = false;
+      resolve(() => {
+        if (released) return;
+        released = true;
+        _activeResearchTabs = Math.max(0, _activeResearchTabs - 1);
+        while (_researchTabWaiters.length > 0 && _activeResearchTabs < MAX_CONCURRENT_RESEARCH_TABS) {
+          const next = _researchTabWaiters.shift();
+          next();
+        }
+      });
+    };
+    if (abortSignal?.addEventListener) abortSignal.addEventListener('abort', onAbort, { once: true });
+    _researchTabWaiters.push(grant);
+  });
+}
+
 export async function researchUrl(url, opts = {}) {
   if (!url) return { success: false, error: 'url is required' };
   const restricted = firefoxRestrictedDomainFailure(url);
@@ -2351,45 +2556,69 @@ export async function researchUrl(url, opts = {}) {
   const hostFailure = await resolvedHostFailure(url, getAllowLocalNetwork());
   if (hostFailure) return { success: false, error: `URL is blocked: ${hostFailure}` };
   const timeoutMs = Math.min(opts.timeout || 8000, 30000);
+  const signal = opts.abortSignal || opts.signal;
+  let releaseSlot = null;
+  try {
+    releaseSlot = await acquireResearchTabSlot(signal);
+  } catch (e) {
+    return { success: false, cancelled: true, error: e?.message || 'research_url aborted' };
+  }
   // Addresses of the hidden tab's top-level responses, redirect hops
   // included. The tab id exists only after tabs.create() has started the
   // navigation, so record main frames by tab from the start.
   const addresses = watchResponseAddresses({ types: ['main_frame'] }, d => d.tabId, getAllowLocalNetwork());
   let createdTab = null;
+  let onAbort;
+  const stopped = new Promise((_, reject) => { onAbort = () => reject(responseAbortError(signal)); });
+  // tabs.create cannot be cancelled. Keep the slot until its id is known so
+  // a Stop during creation closes exactly the tab this call opened.
+  const untilStopped = promise => signal ? Promise.race([promise, stopped]) : promise;
+  stopped.catch(() => {});
+  signal?.addEventListener('abort', onAbort, { once: true });
   try {
+    if (signal?.aborted) throw responseAbortError(signal);
     const createProps = { url, active: false };
     if (opts.sourceTabId != null) {
       try {
-        const sourceTab = await browser.tabs.get(opts.sourceTabId);
+        const sourceTab = await untilStopped(browser.tabs.get(opts.sourceTabId));
         if (sourceTab?.windowId != null) createProps.windowId = sourceTab.windowId;
         if (typeof sourceTab?.index === 'number') createProps.index = sourceTab.index + 1;
         if (sourceTab?.id != null) createProps.openerTabId = sourceTab.id;
       } catch (_) {}
     }
+    if (signal?.aborted) throw responseAbortError(signal);
     createdTab = await browser.tabs.create(createProps);
+    if (signal?.aborted) throw responseAbortError(signal);
     const tabId = createdTab.id;
 
-    await new Promise((resolve, reject) => {
-      const t = setTimeout(() => {
+    // Wait for the tab to finish loading.
+    if (createdTab.status !== 'complete' || !createdTab.url || createdTab.url === 'about:blank') {
+      let timer;
+      let listener;
+      try {
+        await untilStopped(new Promise((resolve, reject) => {
+          listener = (id, info) => {
+            if (id === tabId && info.status === 'complete') resolve();
+          };
+          timer = setTimeout(() => reject(new Error(`research_url timeout after ${timeoutMs}ms`)), timeoutMs);
+          browser.tabs.onUpdated.addListener(listener);
+          // The page can finish between tabs.create resolving and registration.
+          browser.tabs.get(tabId).then(tab => {
+            if (tab?.status === 'complete' && tab.url && tab.url !== 'about:blank') resolve();
+          }, reject);
+        }));
+      } finally {
+        clearTimeout(timer);
         browser.tabs.onUpdated.removeListener(listener);
-        reject(new Error(`research_url timeout after ${timeoutMs}ms`));
-      }, timeoutMs);
-      const listener = (updatedTabId, info) => {
-        if (updatedTabId === tabId && info.status === 'complete') {
-          clearTimeout(t);
-          browser.tabs.onUpdated.removeListener(listener);
-          resolve();
-        }
-      };
-      browser.tabs.onUpdated.addListener(listener);
-    });
-
-    await new Promise(r => setTimeout(r, 800));
+      }
+    }
+    await sleepAbortable(800, signal);
 
     // browser.tabs.create follows redirects. Re-check the actual loaded URL
     // before reading the document so a permitted public URL cannot redirect
     // the hidden tab to cloud metadata, localhost, or an RFC1918 host.
-    const loadedTab = await browser.tabs.get(tabId);
+    const loadedTab = await untilStopped(browser.tabs.get(tabId));
+    if (signal?.aborted) throw responseAbortError(signal);
     const loadedRestricted = firefoxRestrictedDomainFailure(loadedTab?.url || '');
     if (loadedRestricted) return loadedRestricted;
     const loadedUrlCheck = validateFetchUrl(loadedTab?.url || '', {
@@ -2409,6 +2638,11 @@ export async function researchUrl(url, opts = {}) {
         let root = main || document.body;
         const clone = root.cloneNode(true);
         clone.querySelectorAll('script, style, noscript, svg, iframe, header, nav, footer, aside, [role="navigation"], [role="banner"], [role="contentinfo"], .nav, .navigation, .header, .footer, .sidebar').forEach(el => el.remove());
+        // Detached clones lose the layout separators between table cells.
+        clone.querySelectorAll('tr').forEach(row => {
+          const cells = Array.from(row.cells || [], cell => cell.textContent.replace(/\\s+/g, ' ').trim());
+          if (cells.length) row.textContent = '\\n' + cells.join('\\t') + '\\n';
+        });
         const text = (clone.innerText || clone.textContent || '').trim();
         const links = Array.from(document.querySelectorAll('a[href]'))
           .slice(0, 50)
@@ -2417,7 +2651,8 @@ export async function researchUrl(url, opts = {}) {
         return { title, url, text, originalLength: text.length, links };
       })()
     `;
-    const results = await browser.tabs.executeScript(tabId, { code });
+    const results = await untilStopped(browser.tabs.executeScript(tabId, { code }));
+    if (signal?.aborted) throw responseAbortError(signal);
     const result = results?.[0];
     if (!result) return { success: false, error: 'extraction returned nothing' };
     const resultRestricted = firefoxRestrictedDomainFailure(result.url || '');
@@ -2433,25 +2668,17 @@ export async function researchUrl(url, opts = {}) {
     const resultAddress = addresses?.failure(tabId);
     if (resultAddress) return { success: false, error: resultAddress, finalUrl: result.url || '' };
 
-    return {
-      success: true,
-      // Ahead of text/links: the agent's generic result cap chops the JSON
-      // tail, and these flags must survive it.
-      ...BACKGROUND_TAB_RETRIEVAL,
-      url: result.url,
-      title: result.title,
-      text: (result.text || '').slice(0, FETCH_TEXT_LIMIT),
-      truncated: (result.originalLength || 0) > FETCH_TEXT_LIMIT,
-      originalLength: result.originalLength,
-      links: result.links?.slice(0, 30) || [],
-    };
+    return fitResearchResult(result, opts);
   } catch (e) {
+    if (signal?.aborted) return { success: false, cancelled: true, error: 'research_url aborted' };
     return { success: false, error: `research_url failed: ${e.message}` };
   } finally {
+    signal?.removeEventListener('abort', onAbort);
     addresses?.close();
     if (createdTab?.id != null) {
-      browser.tabs.remove(createdTab.id).catch(() => {});
+      try { await browser.tabs.remove(createdTab.id); } catch {}
     }
+    releaseSlot?.();
   }
 }
 

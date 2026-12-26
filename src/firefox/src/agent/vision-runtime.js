@@ -14,14 +14,17 @@
 //   4. Only the current frame, its patches and zooms stay in the request;
 //      older images become short placeholders (_visionPruneImages).
 
+import { redactSystemOneText } from './systemone-evidence.js';
+import { finishVisualClick, inspectVisualFrame, registerVisualFrame, registerVisualPatch } from './visual-training.js';
 import { resolveVisionMode, normalizeVisionModeSetting } from './vision-mode.js';
 import { VisionSession, VISION_MAX_LIVE_ZOOMS } from './vision-session.js';
-import { diffFrames, planFrameUpdate, pointTouchesRegions } from './vision-diff.js';
+import { diffFrames, planFrameUpdate, pointTouchesChangedCells } from './vision-diff.js';
 import {
   VISION_PROFILES, planVisionImageSize, planZoomImageSize, estimateVisionTokens, visionEncodingFor,
   normalizeVisionQuality,
 } from './vision-budget.js';
-import { rasterizeFrame, encodeCanvasRegion, cropImage, supportsWebpEncoding } from './vision-encoder.js';
+import { rasterizeFrame, encodeCanvasRegion, cropImage, supportsWebpEncoding, renderSetOfMarkOverlay } from './vision-encoder.js';
+import { TYPESAFE_MIN_IMAGE_DIM, TYPESAFE_MAX_IMAGE_DIM, selectVisionCandidates } from './decision-vision.js';
 import {
   VISION_NATIVE_TOOLS, VISION_TRANSLATED_TOOLS, VISION_NO_OBSERVE_TOOLS, VISION_TOOL_NAMES,
   VISION_SCROLL_STEP_CSS_PX, VISION_DEFAULT_SCROLL_STEPS, VISION_MAX_WAIT_SECONDS,
@@ -29,7 +32,7 @@ import {
   visionFilePickerBlockedResult,
 } from './vision-tools.js';
 import {
-  VISION_MIN_DRAG_CSS_PX, visionMultiClickRefusal, visionDragRefusal, visionWheelRefusal,
+  VISION_MIN_DRAG_CSS_PX, visionMultiClickRefusal, visionDragRefusal, visionWheelRefusal, visionClickedControl, visionControlIdentity,
 } from './vision-dom-probe.js';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -58,10 +61,14 @@ const SETTLE_MAX_EXTRA_CAPTURES = 3;
 // into a new frame instead (vision-diff.js planFrameUpdate).
 const RETAINED_IMAGE_CHARS_BUDGET = 8_000_000;
 // An upload handoff (_visionNoteUploadHandoff) lasts this many model
-// decisions without a successful upload_file, and a run hands off at most
-// this many times: a page whose upload never succeeds goes back to vision
-// and then reports the chooser instead of handing off again.
+// decisions without a successful upload_file.
 const UPLOAD_HANDOFF_DECISIONS = 5;
+// A run stops handing off once this many handoffs have ended without an
+// upload (expired, or the page was left): a page whose upload never succeeds
+// goes back to vision and then reports the chooser instead of handing off
+// again. A handoff that attached its file does not count, because each file
+// takes its own handoff: a release with three assets needs three.
+const UNSUCCESSFUL_UPLOAD_HANDOFFS_PER_RUN = 2;
 // Screenshot redaction scans the page from a content script that starts when
 // the document is idle: a capture right after a navigation often finds no
 // scan yet. While the tab loads, WebBrain waits this long for one, then
@@ -84,7 +91,6 @@ const REDACTION_SCAN_POLL_MS = 250;
 // captured although redaction is on. Redaction is best-effort: the image is
 // still sent, and the user and the trace are told (_visionReportUnredacted).
 const UNREDACTED_OUTCOMES = new Set(['decode_failed', 'scan_unavailable', 'pixelate_failed', 'error']);
-const UPLOAD_HANDOFFS_PER_RUN = 2;
 // A change this small between two captures (a blinking caret, a ticking
 // clock, a spinner: a few 16 px cells) is not the page still reacting to an
 // action, and right after the model looked it is not worth a new image.
@@ -94,6 +100,9 @@ const MICRO_CHANGE_MIN_CELLS = 6;
 // run their loop identity includes the screen version (_loopScreenIdentity),
 // as does the coordinate click click_at becomes.
 const VISION_LOOP_SCREEN_TOOLS = new Set([...VISION_NATIVE_TOOLS, 'type_text', 'press_keys']);
+// Calls that look at the page or wait without acting on it, besides those
+// that get no screen update at all (VISION_NO_OBSERVE_TOOLS).
+const VISION_LOOK_ONLY_TOOLS = new Set(['take_screenshot', 'wait']);
 
 // Does this vision call place something at points of a screenshot (a click,
 // hover, drag, zoom region, or a wheel at a point)?
@@ -145,6 +154,7 @@ function visionScreenUnverifiedResult(name, { noFrame = false } = {}) {
  */
 export function classifyVisionCaptureError(error) {
   if (!error || error.name === 'AbortError' || error.code === 'vision_capture_timeout') return '';
+  if (error.code === 'vision_capture_superseded') return 'transient';
   const message = errorText(error);
   if (/cannot access (?:a )?(?:chrome(?:-extension|-untrusted)?|devtools):\/\/ URL\b/i.test(message)) return 'restricted';
   if (/permission|denied|not allowed|not attached|disconnected|no tab|target closed|session closed|tab (?:was |is )?closed/i.test(message)) return '';
@@ -159,6 +169,15 @@ function captureFailureAdvice(error, retry = 'Call take_screenshot to look again
     : retry;
 }
 
+// A navigation or viewport change can arrive during the capture, redaction
+// or encoding awaits. Only publish pixels bound to the current screen.
+function assertCurrentCapture(agent, tabId, session, generation) {
+  if (agent._visionSessions?.get(tabId) === session && session.captureGeneration === generation) return;
+  const error = new Error('The page or viewport changed while the screenshot was being prepared.');
+  error.code = 'vision_capture_superseded';
+  throw error;
+}
+
 // The page an upload handoff belongs to: its address without the fragment.
 function pageKey(url) {
   return String(url || '').split('#')[0];
@@ -169,6 +188,18 @@ function pageKey(url) {
 function uploadAttached(result) {
   return result?.success === true && result.discoveryOnly !== true && result.outcomeUnknown !== true
     && result.noDispatch !== true && ['input_attached', 'page_consumed'].includes(result.attachmentState);
+}
+
+// The selector a blocked chooser's result tells the model to pass to
+// upload_file, kept with the handoff that covers it until the handoff starts
+// (_visionUploadHandoffTick). The compact tier's upload_file names its target
+// by its own discovery, never by selector.
+function noteHandoffUploadSelector(handoff, result, compact) {
+  const selector = typeof result?.selector === 'string' ? result.selector : '';
+  const selectors = handoff.selectors ??= [];
+  if (compact || handoff.active || !selector || selector.length > 4096 || selectors.includes(selector)
+      || selectors.length >= 8) return;
+  selectors.push(selector);
 }
 
 function regionLabel(region) {
@@ -318,8 +349,11 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
       quality: normalizeVisionQuality(this.visionQuality),
       // A file upload handed to the element tools (_visionNoteUploadHandoff):
       // per run, so an enclosing run gets its own back with its snapshot.
+      // `uploadHandoffs` counts every handoff (for the trace);
+      // `unsuccessfulUploadHandoffs` only those that ended without an upload.
       uploadHandoff: null,
       uploadHandoffs: 0,
+      unsuccessfulUploadHandoffs: 0,
       // Whether the step being run was planned with the tree tools
       // (_visionNoteStepTools).
       treeStep: false,
@@ -357,24 +391,38 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
    * model tool call from the batch pipeline with the final result, which it
    * returns as the model should read it. Changes take effect at the next step
    * (_visionUploadHandoffTick): the rest of this batch, and its screen update,
-   * run in the mode they were planned in.
+   * run in the mode they were planned in. Every file gets its own handoff;
+   * only handoffs that ended without an upload count toward
+   * UNSUCCESSFUL_UPLOAD_HANDOFFS_PER_RUN.
    */
   proto._visionNoteUploadHandoff = function _visionNoteUploadHandoff(tabId, name, result, { vision = null, promptTier = '' } = {}) {
     const snapshot = this._visionRunSnapshots?.get(tabId);
     if (vision?.tool === 'click_at' && result?.filePickerBlocked === true) {
+      const compact = promptTier === 'compact';
       // Only Chrome's protocol guard saw the chooser: its input is in a frame
       // or a closed shadow root, which upload_file cannot reach either. A
       // build whose upload_file has no file to use says so (agent
       // _visionUploadSourceAvailable).
-      const reason = result.protocolOnly === true ? 'unreachable'
+      let reason = result.protocolOnly === true ? 'unreachable'
         : this._visionUploadSourceAvailable?.(tabId, promptTier) === false ? 'no_source' : '';
-      const handoff = !!snapshot && !reason && !snapshot.uploadHandoff && snapshot.uploadHandoffs < UPLOAD_HANDOFFS_PER_RUN;
-      if (handoff) {
-        snapshot.uploadHandoffs += 1;
-        snapshot.uploadHandoff = { active: false, done: false, since: 0, url: '' };
-        this._visionTraceNote(tabId, 'vision_upload_handoff', { stage: 'armed', count: snapshot.uploadHandoffs });
+      if (!snapshot) return visionFilePickerBlockedResult(result, { compact, reason });
+      // Another chooser in the batch that armed a handoff: that handoff gives
+      // the next steps upload_file for this input too, so the model is told
+      // so, not that uploads are unavailable.
+      if (!reason && snapshot.uploadHandoff) {
+        noteHandoffUploadSelector(snapshot.uploadHandoff, result, compact);
+        return visionFilePickerBlockedResult(result, { handoff: true, compact });
       }
-      return visionFilePickerBlockedResult(result, { handoff, compact: promptTier === 'compact', reason });
+      if (!reason && snapshot.unsuccessfulUploadHandoffs >= UNSUCCESSFUL_UPLOAD_HANDOFFS_PER_RUN) reason = 'exhausted';
+      if (reason) {
+        this._visionTraceNote(tabId, 'vision_upload_handoff', { stage: 'refused', reason });
+        return visionFilePickerBlockedResult(result, { compact, reason });
+      }
+      snapshot.uploadHandoffs += 1;
+      snapshot.uploadHandoff = { active: false, done: false, since: 0, url: '', selectors: [] };
+      noteHandoffUploadSelector(snapshot.uploadHandoff, result, compact);
+      this._visionTraceNote(tabId, 'vision_upload_handoff', { stage: 'armed', count: snapshot.uploadHandoffs });
+      return visionFilePickerBlockedResult(result, { handoff: true, compact });
     }
     const handoff = snapshot?.uploadHandoff;
     if (handoff?.active && name === 'upload_file' && uploadAttached(result)) handoff.done = true;
@@ -386,8 +434,11 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
    * an armed handoff starts on the page the tab shows now (the click that
    * armed it may itself have changed the address), and an active one ends
    * after its upload, when that page is left, or after
-   * UPLOAD_HANDOFF_DECISIONS decisions without an upload. `step` is the
-   * loop's count of model calls, which grows only when the model decides.
+   * UPLOAD_HANDOFF_DECISIONS decisions without an upload; the last two count
+   * as unsuccessful. `step` is the loop's count of model calls, which grows
+   * only when the model decides. Starting runs before the step's page
+   * capture, so the blocked inputs the click's result named are observed for
+   * the first upload_file (page-feedback.js _pageFeedbackObserveUploadTargets).
    */
   proto._visionUploadHandoffTick = async function _visionUploadHandoffTick(tabId, step) {
     const snapshot = this._visionRunSnapshots?.get(tabId);
@@ -397,6 +448,7 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
       handoff.active = true;
       handoff.since = step;
       handoff.url = pageKey(await this._currentUrl?.(tabId));
+      if (handoff.selectors?.length) await this._pageFeedbackObserveUploadTargets?.(tabId, handoff.selectors);
       return;
     }
     let end = handoff.done ? 'uploaded' : '';
@@ -407,6 +459,7 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
     if (!end && step - handoff.since >= UPLOAD_HANDOFF_DECISIONS) end = 'expired';
     if (end) {
       snapshot.uploadHandoff = null;
+      if (end !== 'uploaded') snapshot.unsuccessfulUploadHandoffs += 1;
       this._visionTraceNote(tabId, 'vision_upload_handoff', { stage: 'ended', reason: end });
     }
   };
@@ -428,8 +481,10 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
     if (!state.active) return null;
     this._visionSessions?.get(tabId)?.retireKeyframe?.();
     try {
-      const frame = await this._visionCaptureRetrying(tabId, () => this._visionCaptureSettled(tabId, state));
-      return await this._visionPushKeyframe(tabId, messages, onUpdate, { state, frame, reason: 'vision resumed' });
+      return await this._visionCaptureRetrying(tabId, async () => {
+        const frame = await this._visionCaptureSettled(tabId, state);
+        return this._visionPushKeyframe(tabId, messages, onUpdate, { state, frame, reason: 'vision resumed' });
+      });
     } catch (error) {
       if (isControlFlowError(error)) throw error;
       const message = `[SCREEN: the screen could not be captured on returning to screenshots (${errorText(error).slice(0, 160)}). Earlier screenshots show an older screen and cannot be used for coordinates. ${captureFailureAdvice(error, 'Call take_screenshot to try again.')}]`;
@@ -479,10 +534,16 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
     }
   };
 
-  /** What is under CSS points (vision-dom-probe.js); null when it cannot be read. */
+  /**
+   * What is under CSS points (vision-dom-probe.js); null when it cannot be
+   * read. The points are where input is about to go: the page's Stop button
+   * moves out of their way first (agent _clearAgentStopButton), so the probe
+   * reads the page the model saw there, not the button.
+   */
   proto._visionDomProbe = async function _visionDomProbe(tabId, request) {
     if (typeof this._visionPlatformDomProbe !== 'function') return null;
     try {
+      await this._clearAgentStopButton?.(tabId, request?.points);
       return await this._visionPlatformDomProbe(tabId, request);
     } catch (error) {
       if (isControlFlowError(error)) throw error;
@@ -494,13 +555,38 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
    * Checks right before a vision click is dispatched, in both builds: a
    * native <select> is focused for type_text (its popup never shows in a
    * screenshot), and a double/triple click that would repeat a control's
-   * action is refused. Returns { refusal } or { target }.
+   * action is refused. Returns { refusal } or { target, control? }, where
+   * `control` is the role and name of the control the click activates
+   * (vision-dom-probe.js visionClickedControl), read before the click
+   * changes the page.
    */
   proto._visionClickPreflight = async function _visionClickPreflight(tabId, {
-    x, y, button = 'left', clickCount = 1, recipientGuarded = false, submitDetected = false,
+    x, y, mark, button = 'left', clickCount = 1, recipientGuarded = false, submitDetected = false,
   } = {}) {
-    const probe = await this._visionDomProbe(tabId, { points: [{ x, y }], focusSelect: button === 'left' });
+    const probe = await this._visionDomProbe(tabId, { points: [{ x, y }], focusSelect: !mark && button === 'left', describeControl: true });
     const point = probe?.points?.[0] || null;
+    // This is a hit test, not evidence that the control was activated.
+    this._visionTraceNote(tabId, 'vision_hit', {
+      selected: !!mark, role: point?.controlRole || point?.role,
+      interactive: point?.found && !point.opaqueFrame ? point.clickable : undefined,
+      outsideMenu: point?.outsideVisibleMenu === true && point?.clickable === false,
+    });
+    if (mark) {
+      // A menu may have closed or put another row at this point during inference.
+      // Never reinterpret a retired id as a click on the underlying page.
+      const session = this._visionSessions?.get(tabId);
+      const target = session?.clickMarks?.targets.get(mark);
+      const live = visionControlIdentity(point, { redaction: true });
+      if (!target || target.cx !== x || target.cy !== y || !live?.name
+          || live.role !== target.role || live.name !== target.name || point.opaqueFrame) {
+        if (session) {
+          session.clickMarks = null;
+          session.forceKeyframe = true;
+        }
+        return { refusal: { success: false, dispatched: false, noDispatch: true, visionCoordinateError: 'stale_mark',
+          error: 'This mark no longer resolves to the same visible control. Check the fresh screenshot and choose again.' } };
+      }
+    }
     if (point?.select && button === 'left') {
       return {
         refusal: {
@@ -512,29 +598,54 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
     }
     const refusal = visionMultiClickRefusal(probe, { clickCount, recipientGuarded, submitDetected });
     if (refusal) return { refusal };
-    return { target: point?.found ? { tag: point.tag, ...(point.role ? { role: point.role } : {}) } : null };
+    const background = ['backdrop', 'empty'].includes(point?.dialogBackground) ? point.dialogBackground : '';
+    const control = visionClickedControl(point, { redaction: this.screenshotRedaction === true });
+    const menuMiss = button === 'left' && point?.outsideVisibleMenu === true && !control;
+    const documentHit = button === 'left' && point?.found && !control && !background
+      && ['html', 'body', 'main'].includes(String(point.tag || '').toLowerCase()) && (!point.role || point.role === 'main');
+    if (menuMiss || documentHit) {
+      const session = this._visionSessions?.get(tabId);
+      if (session) session.forceKeyframe = true;
+    }
+    return {
+      target: point?.found ? { tag: point.tag, ...(point.role ? { role: point.role } : {}),
+        ...(background ? { dialogBackground: background } : {}) } : null,
+      ...(control ? { control } : {}),
+      // The click still goes: outside a dialog may be how it closes. The
+      // model is told the point is on no control, which a bare
+      // {tag:'div', role:'dialog'} target did not make plain enough.
+      ...(button === 'left' && background ? { note: visionDialogBackgroundNote(background) } : {}),
+      ...(documentHit ? { note: 'The pointer hit the page background. No control activation was verified. Inspect the fresh screen before another click.' } : {}),
+      ...(menuMiss ? { note: 'The pointer hit the page background outside an open menu. This click can dismiss the menu. It did not activate a menu item. Check the fresh screen. If you intended to use a menu action, reopen the menu, zoom in on the visible items, and use the zoom image ID for your next point.' } : {}),
+    };
   };
 
   /**
    * A vision click that the deletion guard, or the check of a publish or
    * commit after a correction, authorized is bound to the control the submit
-   * probe read at its point (agent _resourceMutationActionKey). A ref click
-   * cannot land anywhere else; a point can, if the page changed since. So
-   * right before input goes out the point is read again, and a different
-   * control there (or one that cannot be read) is refused.
+   * probe read at its point (agent _resourceMutationActionKey). So is one the
+   * user approved on WebBrain's publication or submission card, whose answer
+   * covers the action they saw. A ref click cannot land anywhere else; a
+   * point can, if the page changed since. So right before input goes out the
+   * point is read again, and a different control there (or one that cannot
+   * be read) is refused.
    */
   proto._visionMutationBindingBlock = async function _visionMutationBindingBlock(tabId, args, detected) {
     if (!detected || typeof this._resourceMutationActionKey !== 'function') return null;
     const key = this._resourceMutationActionKey(tabId, 'click', args, detected);
     const authorization = this._planExecutionGuards?.get?.(tabId)?.resourceMutationAuthorization;
-    if (!key || authorization?.key !== key) return null;
+    const override = key ? this._publicationGuardOverrideRequest?.(tabId, 'click', args, detected) : null;
+    const approved = !!override
+      && this._unverifiedStepApproval?.(tabId, override.guardId, override.stepKey, { peek: true })?.source === 'user';
+    if (!key || (authorization?.key !== key && !approved)) return null;
     let fresh = null;
     try {
       fresh = await this._detectLikelySubmitAction(tabId, 'click', args, { mutationReconciliation: true });
     } catch (error) {
       if (isControlFlowError(error)) throw error;
     }
-    if (fresh && this._resourceMutationActionKey(tabId, 'click', args, fresh) === key) return null;
+    if (fresh && this._resourceMutationActionKey(tabId, 'click', args, fresh) === key
+        && (!approved || this._publicationGuardOverrideRequest(tabId, 'click', args, fresh)?.stepKey === override.stepKey)) return null;
     const classification = detected.mutationKind === 'delete' ? 'delete' : detected.publicationControl === true ? 'publish' : 'submit';
     return {
       success: false, dispatched: false, noDispatch: true, visionScreenChanged: true,
@@ -548,13 +659,17 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
    * includes the screen it acted on. The same point, key or scroll after the
    * screen visibly changed is progress (the next row moved under the point,
    * the next stretch of a list), while a repeat on a screen that did not
-   * change still adds up to a loop.
+   * change still adds up to a loop. A click leaves out what the page changes
+   * on its own (VisionSession.clickScreenVersion): a video playing behind a
+   * dialog is no new screen for the dialog's button.
    */
   proto._loopScreenIdentity = function _loopScreenIdentity(tabId, name, args) {
     const screenTool = name === 'click' ? args?.coordinate_space === 'css' : VISION_LOOP_SCREEN_TOOLS.has(name);
     if (!screenTool || this._visionRunState(tabId).active !== true) return '';
     const session = this._visionSessions?.get(tabId);
-    return session?.keyframe ? `v${session.screenVersion || 0}` : '';
+    if (!session?.keyframe) return '';
+    return name === 'click' && Number.isInteger(session.clickScreenVersion)
+      ? `c${session.clickScreenVersion}` : `v${session.screenVersion || 0}`;
   };
 
   /** Loop advice names what a vision run offers (loop-detector.js). */
@@ -601,14 +716,31 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
    * return any size (device pixels, emulated DPR, zoom); rasterizeFrame
    * resamples to the plan so the coordinate map is exact. `hold` is a screen
    * update's (_visionCaptureSettled), which shows WebBrain's page UI again
-   * after its last capture.
+   * after its last capture. Comparison-only frames are discarded after a
+   * pixel diff and never become model frames or action evidence. Keep their
+   * normal screenshot and redaction checks, but skip training inspections.
    */
-  proto._visionCaptureFrame = async function _visionCaptureFrame(tabId, state, { redactionRetry = true, hold = null } = {}) {
+  proto._visionCaptureFrame = async function _visionCaptureFrame(tabId, state, { redactionRetry = true, hold = null, comparisonOnly = false } = {}) {
+    const session = this._visionSessionFor(tabId, state), captureGeneration = session.captureGeneration;
     const probe = await this._visionBounded(tabId, 'viewport measurement', () => this._visionPlatformProbe(tabId));
     if (!probe || !(probe.cssWidth > 0) || !(probe.cssHeight > 0)) throw new Error('The page viewport could not be measured.');
     const profile = VISION_PROFILES[state.profileId] || VISION_PROFILES.default;
     const size = planVisionImageSize({ cssWidth: probe.cssWidth, cssHeight: probe.cssHeight, profile, quality: state.quality });
-    let dataUrl = await this._visionBounded(tabId, 'screenshot', () => this._visionPlatformCapture(tabId, { probe, outWidth: size.width, outHeight: size.height, hold }));
+    // Inspect only while the extension cursor and decorative canvases are hidden.
+    let firstScan, lastScan, pendingScan;
+    const withScan = !comparisonOnly && this.visualHelpEnabled === true && !this.visualCaptureUnsupported ? async capture => {
+      firstScan = await inspectVisualFrame(this, tabId, probe);
+      const shot = await capture();
+      if (firstScan) {
+        // During settling the indicators stay hidden across frames, so the
+        // second inspection can run alongside crop, redaction and rasterization.
+        // Otherwise finish it before the platform restores the indicators.
+        if (hold) pendingScan = inspectVisualFrame(this, tabId, probe);
+        else lastScan = await inspectVisualFrame(this, tabId, probe);
+      }
+      return shot;
+    } : null;
+    let dataUrl = await this._visionBounded(tabId, 'screenshot', () => this._visionPlatformCapture(tabId, { probe, outWidth: size.width, outHeight: size.height, hold, withScan }));
     if (!dataUrl) throw new Error('The browser returned no screenshot.');
     let redaction = null;
     if (this.screenshotRedaction && typeof this._redactScreenshotDataUrl === 'function') {
@@ -630,13 +762,16 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
       // scan and the image show the same page.
       if (outcome.status === 'scan_unavailable' && redactionRetry && await this._visionTabLoading?.(tabId) === true) {
         await this._visionAwaitRedactionScan(tabId);
-        return this._visionCaptureFrame(tabId, state, { redactionRetry: false, hold });
+        return this._visionCaptureFrame(tabId, state, { redactionRetry: false, hold, comparisonOnly });
       }
       redaction = outcome.status || 'error';
     }
     const raster = await this._visionRasterize(dataUrl, size.width, size.height);
+    if (pendingScan) lastScan = await pendingScan;
+    assertCurrentCapture(this, tabId, session, captureGeneration);
     if (probe.url) (this._lastTabUrls ??= new Map()).set(tabId, String(probe.url));
-    return { raster, probe, size, profile, redaction };
+    if (lastScan) registerVisualFrame(raster.canvas, firstScan, lastScan, redaction);
+    return { raster, probe, size, profile, redaction, captureGeneration };
   };
 
   // Indirections over vision-encoder.js so the Node suite can substitute
@@ -784,13 +919,15 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
     const state = this._visionRunState(tabId);
     const session = this._visionSessions?.get(tabId);
     if (!state.active || !session?.keyframe || !session.seenPixels || session.forceKeyframe || session.pendingZooms?.length) return false;
+    const captureGeneration = session.captureGeneration;
     let frame;
-    try { frame = await this._visionCaptureFrame(tabId, state); }
+    try { frame = await this._visionCaptureFrame(tabId, state, { comparisonOnly: true }); }
     catch (error) {
       if (isControlFlowError(error)) throw error;
       return false;
     }
-    if (frame.size.width !== session.keyframe.width || frame.size.height !== session.keyframe.height
+    if (session.captureGeneration !== captureGeneration || !session.keyframe || session.forceKeyframe
+        || frame.size.width !== session.keyframe.width || frame.size.height !== session.keyframe.height
         || session.needsKeyframe({ cssWidth: frame.probe.cssWidth, cssHeight: frame.probe.cssHeight,
           devicePixelRatio: frame.probe.devicePixelRatio, url: frame.probe.url })) return false;
     return isMicroScreenChange(diffFrames(session.seenPixels, frame.raster.pixels, frame.size.width, frame.size.height));
@@ -838,11 +975,14 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
   };
 
   /** Push a full frame (keyframe) for the current screen. */
-  proto._visionPushKeyframe = async function _visionPushKeyframe(tabId, messages, onUpdate, { state, frame = null, reason = '', unchanged = false } = {}) {
+  proto._visionPushKeyframe = async function _visionPushKeyframe(tabId, messages, onUpdate, { state, frame = null, reason = '', unchanged = false, lookedOnly = false } = {}) {
     const session = this._visionSessionFor(tabId, state);
+    const captureGeneration = frame?.captureGeneration ?? session.captureGeneration;
     const captured = frame || await this._visionCaptureFrame(tabId, state);
+    assertCurrentCapture(this, tabId, session, captureGeneration);
     const encoding = await this._visionEncoding(captured.profile);
     const encoded = await this._visionEncodeRegion(captured.raster.canvas, null, { mimeType: encoding.mimeType, quality: encoding.quality });
+    assertCurrentCapture(this, tabId, session, captureGeneration);
     const keyframe = session.registerKeyframe({
       imageWidth: captured.size.width,
       imageHeight: captured.size.height,
@@ -852,7 +992,23 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
       scrollX: captured.probe.scrollX,
       scrollY: captured.probe.scrollY,
       url: captured.probe.url,
-    }, captured.raster.pixels, { unchanged });
+    }, captured.raster.pixels, { unchanged, lookedOnly });
+    session.latestDecisionFrame = {
+      id: keyframe.id,
+      kind: 'keyframe',
+      dataUrl: encoded.dataUrl,
+      mimeType: encoded.mimeType,
+      width: keyframe.width,
+      height: keyframe.height,
+      cssWidth: keyframe.cssWidth,
+      cssHeight: keyframe.cssHeight,
+      url: keyframe.url,
+      epoch: keyframe.epoch,
+      coordinates: session.coordinates,
+      zoomed: false,
+      canvas: captured.raster?.canvas || null,
+    };
+    session.latestViewportDecisionFrame = session.latestDecisionFrame;
     // Zooms taken earlier in this batch belong to the previous frame, whose
     // ids this keyframe retires; the fresh frame supersedes them.
     const droppedZooms = this._visionTakePendingZooms(tabId);
@@ -871,7 +1027,7 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
       devicePixelRatio: keyframe.devicePixelRatio,
     }, [{ id: keyframe.id, kind: 'keyframe', dataUrl: encoded.dataUrl }]);
     this._visionTraceNote(tabId, 'vision_frame', {
-      kind: 'keyframe', id: keyframe.id, reason, width: keyframe.width, height: keyframe.height,
+      kind: 'keyframe', id: keyframe.id, reason, unchanged, width: keyframe.width, height: keyframe.height,
       cssWidth: keyframe.cssWidth, cssHeight: keyframe.cssHeight, devicePixelRatio: keyframe.devicePixelRatio,
       captureWidth: captured.raster.sourceWidth, captureHeight: captured.raster.sourceHeight,
       bytes: encoded.bytes, mimeType: encoded.mimeType, estimatedTokens: tokens, profile: captured.profile.id,
@@ -889,8 +1045,7 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
     const state = this._visionRunState(tabId, mode);
     if (!state.active) return null;
     try {
-      const frame = await this._visionCaptureRetrying(tabId, () => this._visionCaptureFrame(tabId, state));
-      const keyframe = await this._visionPushKeyframe(tabId, messages, onUpdate, { state, frame, reason });
+      const keyframe = await this._visionCaptureRetrying(tabId, () => this._visionPushKeyframe(tabId, messages, onUpdate, { state, reason }));
       // The opening frame is the run's first look at the page, as a read is on
       // the tree path: a question answered from it has task evidence.
       try { this._markPlanExecutionToolCall?.(tabId, 'take_screenshot', { success: true, method: 'image_attach' }); } catch {}
@@ -912,6 +1067,72 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
     const zooms = session.pendingZooms;
     session.pendingZooms = [];
     return zooms;
+  };
+
+  // Count the images that will actually survive request pruning, including
+  // attachments and zooms. A patch chain must be replaced as a whole when a
+  // provider cannot carry its next update alongside the current full frame.
+  proto._visionImageBudget = function _visionImageBudget(tabId, messages) {
+    const provider = this._activeProvider?.(tabId);
+    const limit = provider?.maxImagesPerRequest;
+    if (!Number.isInteger(limit) || limit <= 0) return null;
+    const retained = typeof this._pruneOldImages === 'function'
+      ? this._pruneOldImages(messages, provider) : pruneVisionImages(messages).messages;
+    let count = 0;
+    let nonVisionCount = 0;
+    for (const message of retained || []) {
+      const images = Array.isArray(message?.content) ? message.content.filter(isImageBlock).length : 0;
+      count += images;
+      if (!visionFrameTag(message)) nonVisionCount += images;
+    }
+    return { limit, count, nonVisionCount };
+  };
+
+  proto._visionLimitZooms = function _visionLimitZooms(tabId, messages, session) {
+    const budget = this._visionImageBudget(tabId, messages);
+    if (!budget) return;
+    // Reserve the full viewport and user attachments. Limiting only after
+    // capture would repeatedly discard a batch of four zooms on a provider
+    // that accepts four images in total.
+    const keep = Math.min(VISION_MAX_LIVE_ZOOMS, Math.max(0, budget.limit - budget.nonVisionCount - 1));
+    const ids = [];
+    for (const message of messages) {
+      const tag = visionFrameTag(message);
+      if (tag?.epoch === session.epoch) ids.push(...(tag.ids || []).filter(id => /^z\d+$/.test(id)));
+    }
+    ids.push(...(session.pendingZooms || []).map(zoom => zoom.id));
+    const ordered = [...new Set(ids)];
+    const dropped = new Set(ordered.slice(0, Math.max(0, ordered.length - keep)));
+    if (!dropped.size) return;
+    const omission = id => `[zoom ${id} omitted — the provider accepts ${budget.limit} images per request; ${keep
+      ? 'zoom again if needed' : 'reduce image attachments or use a provider that accepts more images to zoom'}]`;
+    for (let index = 0; index < messages.length; index++) {
+      const message = messages[index];
+      const tag = visionFrameTag(message);
+      if (tag?.epoch !== session.epoch || !Array.isArray(message.content) || !tag.ids?.some(id => dropped.has(id))) continue;
+      let imageIndex = 0;
+      const content = message.content.map(block => {
+        if (!isImageBlock(block)) return block;
+        const id = tag.ids[imageIndex++];
+        return dropped.has(id) ? { type: 'text', text: omission(id) } : block;
+      });
+      messages[index] = { ...message, content, webbrainVisionFrame: { ...tag, ids: tag.ids.filter(id => !dropped.has(id)) } };
+    }
+    const pendingDropped = (session.pendingZooms || []).filter(zoom => dropped.has(zoom.id));
+    session.pendingZooms = (session.pendingZooms || []).filter(zoom => !dropped.has(zoom.id));
+    if (pendingDropped.length) messages.push(visionUserMessage(pendingDropped.map(zoom => omission(zoom.id)).join('\n'),
+      { epoch: session.epoch, kind: 'none' }));
+    for (const id of dropped) {
+      const zoom = session.images.get(id);
+      if (!zoom) continue;
+      session.images.delete(id);
+      session.retired.set(id, { epoch: zoom.epoch, replacedBy: null, zoomLimit: true, providerImageLimit: budget.limit });
+    }
+    if (session.latestDecisionFrame?.kind === 'zoom' && dropped.has(session.latestDecisionFrame.id)) {
+      session.latestDecisionFrame = session.latestViewportDecisionFrame?.epoch === session.epoch
+        ? session.latestViewportDecisionFrame
+        : null;
+    }
   };
 
   /**
@@ -944,11 +1165,14 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
 
   proto._visionObserveAfterBatchOnce = async function _visionObserveAfterBatchOnce(tabId, messages, onUpdate, { state, toolCalls = [], force = false } = {}) {
     const session = this._visionSessionFor(tabId, state);
+    this._visionLimitZooms(tabId, messages, session);
+    const budget = this._visionImageBudget(tabId, messages);
     const names = toolCalls.map(call => call?._vision?.tool || call?.function?.name).filter(Boolean);
     // An accepted done ends the run before this point, so a batch with done
     // only gets here when done was refused: the model is told to look again,
     // and gets a screen to look at.
     const observe = force || session.forceKeyframe
+      || (budget && budget.count + (session.pendingZooms?.length || 0) > budget.limit)
       || names.some(name => !VISION_NO_OBSERVE_TOOLS.has(name) || name === 'done' || name === 'done_json');
     const zoomsOnly = !observe && session.pendingZooms?.length;
     if (zoomsOnly) {
@@ -980,24 +1204,31 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
       catch (error) { if (isControlFlowError(error)) throw error; return null; }
     };
     await rerouteLateTab();
-    let frame;
+    // A batch that did not act on the page (it looked, waited or read): what
+    // changed meanwhile, the page changed on its own (VisionSession
+    // clickScreenVersion).
+    const lookedOnly = names.length > 0 && names.every(name => VISION_LOOK_ONLY_TOOLS.has(name) || VISION_NO_OBSERVE_TOOLS.has(name));
+    let stage = 'observe';
     try {
-      frame = await this._visionCaptureRetrying(tabId, () => this._visionCaptureSettled(tabId, state));
-      if ((await rerouteLateTab())?.redirected) frame = await this._visionCaptureRetrying(tabId, () => this._visionCaptureSettled(tabId, state));
+      return await this._visionCaptureRetrying(tabId, async () => {
+        stage = 'observe';
+        let frame = await this._visionCaptureSettled(tabId, state);
+        if ((await rerouteLateTab())?.redirected) frame = await this._visionCaptureSettled(tabId, state);
+        stage = 'encode';
+        const observed = await this._visionObserveFrame(tabId, messages, onUpdate, { state, session, frame, lookedOnly });
+        finishVisualClick(this, tabId, toolCalls, frame.raster.canvas);
+        return observed;
+      });
     } catch (error) {
       if (isControlFlowError(error)) throw error;
-      return failed('observe', error);
-    }
-    try {
-      return await this._visionObserveFrame(tabId, messages, onUpdate, { state, session, frame });
-    } catch (error) {
-      if (isControlFlowError(error)) throw error;
-      return failed('encode', error);
+      return failed(stage, error);
     }
   };
 
   /** The part of _visionObserveAfterBatch after a settled capture. */
-  proto._visionObserveFrame = async function _visionObserveFrame(tabId, messages, onUpdate, { state, session, frame }) {
+  proto._visionObserveFrame = async function _visionObserveFrame(tabId, messages, onUpdate, { state, session, frame, lookedOnly = false }) {
+    const captureGeneration = frame.captureGeneration ?? session.captureGeneration;
+    assertCurrentCapture(this, tabId, session, captureGeneration);
     const meta = {
       cssWidth: frame.probe.cssWidth, cssHeight: frame.probe.cssHeight,
       devicePixelRatio: frame.probe.devicePixelRatio, url: frame.probe.url,
@@ -1011,7 +1242,7 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
         ? diffFrames(session.seenPixels, frame.raster.pixels, frame.size.width, frame.size.height) : null;
       const unchanged = same?.comparable === true && same.regions.length === 0;
       await this._visionPushKeyframe(tabId, messages, onUpdate, {
-        state, frame, unchanged, reason: session.forceKeyframe ? 'requested' : (urlChanged ? 'page changed' : (session.keyframe ? 'layout changed' : 'first frame')),
+        state, frame, unchanged, lookedOnly, reason: session.forceKeyframe ? 'requested' : (urlChanged ? 'page changed' : (session.keyframe ? 'layout changed' : 'first frame')),
       });
       return { kind: 'keyframe', ...(unchanged ? { unchanged: true } : {}) };
     }
@@ -1024,8 +1255,17 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
       align: frame.profile.align,
     });
     if (plan.kind === 'keyframe') {
-      await this._visionPushKeyframe(tabId, messages, onUpdate, { state, frame, reason: plan.reason === 'large_change' ? 'large change' : plan.reason.replace(/_/g, ' ') });
+      await this._visionPushKeyframe(tabId, messages, onUpdate, { state, frame, lookedOnly, reason: plan.reason === 'large_change' ? 'large change' : plan.reason.replace(/_/g, ' ') });
       return { kind: 'keyframe', reason: plan.reason };
+    }
+    const budget = this._visionImageBudget(tabId, messages);
+    const newImages = (plan.kind === 'patch' ? plan.regions.length : 0) + (session.pendingZooms?.length || 0);
+    if (budget && budget.count + newImages > budget.limit) {
+      const unchanged = plan.kind === 'none';
+      await this._visionPushKeyframe(tabId, messages, onUpdate, {
+        state, frame, lookedOnly, unchanged, reason: 'provider image limit',
+      });
+      return { kind: 'keyframe', reason: 'provider_image_limit', ...(unchanged ? { unchanged: true } : {}) };
     }
     const zooms = this._visionTakePendingZooms(tabId);
     if (plan.kind === 'none') {
@@ -1049,13 +1289,33 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
     const encodedPatches = [];
     for (const region of plan.regions) {
       const encoded = await this._visionEncodeRegion(frame.raster.canvas, region, { mimeType: encoding.mimeType, quality: encoding.quality });
+      assertCurrentCapture(this, tabId, session, captureGeneration);
       encodedPatches.push({ region, encoded });
     }
-    const patches = session.registerPatches(plan.regions.map(regionLabel), frame.raster.pixels);
+    const previousViewport = session.latestViewportDecisionFrame;
+    const patches = session.registerPatches(plan.regions.map(regionLabel), frame.raster.pixels, { lookedOnly, changedRatio: d.changedRatio });
+    session.latestDecisionFrame = {
+      id: '',
+      kind: 'patch_composite',
+      dataUrl: '',
+      mimeType: 'image/jpeg',
+      width: frame.size.width,
+      height: frame.size.height,
+      cssWidth: frame.probe.cssWidth,
+      cssHeight: frame.probe.cssHeight,
+      url: frame.probe.url,
+      epoch: session.epoch,
+      coordinates: session.coordinates,
+      zoomed: false,
+      canvas: frame.raster?.canvas || null,
+      needsEncode: true,
+    };
+    session.latestViewportDecisionFrame = session.latestDecisionFrame;
     session.noteObservedScroll(frame.probe.scrollX, frame.probe.scrollY);
     this._visionRefreshZooms(session, zooms, frame);
     const note = visionPatchNote(patches, session.keyframe, { coordinates: session.coordinates });
     const images = patches.map((patch, index) => ({ id: patch.id, kind: 'patch', dataUrl: encodedPatches[index].encoded.dataUrl }));
+    registerVisualPatch(session, previousViewport, images);
     messages.push(this._visionImageMessage([note, ...zooms.map(zoom => zoom.note)].join('\n'), [...images, ...zooms],
       { epoch: session.epoch, kind: 'patch', ids: [...patches.map(patch => patch.id), ...zooms.map(zoom => zoom.id)] }));
     this._visionReportUnredacted(tabId, onUpdate, [{ kind: 'patch', redaction: frame.redaction },
@@ -1096,6 +1356,12 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
    */
   proto._visionTranslateToolCalls = function _visionTranslateToolCalls(tabId, toolCalls, { staleLayout = null } = {}) {
     const state = this._visionRunState(tabId);
+    // Both streaming and non-streaming batches still have their internal
+    // decision bindings here. Never infer provenance from model-supplied ids.
+    if (this._jevPendingCalls?.size && Array.isArray(toolCalls) && toolCalls.some(call =>
+      ['click', 'click_at', 'click_ax'].includes(call?.function?.name) && this._jevPendingCalls.get(call.id)?.tabId === tabId)) {
+      this._visionTraceNote(tabId, 'decision_click', {});
+    }
     if (!state.active || !Array.isArray(toolCalls)) return toolCalls;
     const coordinates = toolCalls.some(call => VISION_TOOL_NAMES.has(call?.function?.name));
     if (!coordinates && !toolCalls.some(call => VISION_TYPING_TOOLS.has(call?.function?.name))) return toolCalls;
@@ -1141,8 +1407,15 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
           const at = name === 'hover_at' ? { x: args.x, y: args.y, image: args.image }
             : name === 'drag_at' ? { x: args.start_x, y: args.start_y, image: args.image } : null;
           const point = at ? session.resolvePoint(at) : null;
+          // A wheel binds no element, but its point (where scroll_at will
+          // send it) finds the embedded frame it goes to, which is prepared
+          // with the top document (page-feedback.js prepareReceiverFrame).
+          const wheel = name !== 'scroll_at' ? null : args.x != null && args.y != null
+            ? session.resolvePoint({ x: args.x, y: args.y, image: args.image })
+            : session.keyframe ? { ok: true, cssX: session.keyframe.cssWidth / 2, cssY: session.keyframe.cssHeight / 2 } : null;
           translated = { ...call, _vision: { tool: name, needsStabilityCheck: recheck,
-            ...(point?.ok ? { monitorPoint: { x: point.cssX, y: point.cssY } } : {}) } };
+            ...(point?.ok ? { monitorPoint: { x: point.cssX, y: point.cssY } } : {}),
+            ...(wheel?.ok ? { wheelPoint: { x: wheel.cssX, y: wheel.cssY } } : {}) } };
         }
       } else if (VISION_TYPING_TOOLS.has(name) && clickedAt) {
         translated = { ...call, _vision: { tool: name, focusFollowUp: { ...clickedAt } } };
@@ -1245,6 +1518,7 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
     const state = this._visionRunState(tabId);
     const session = this._visionSessions?.get(tabId);
     if (!state.active || !session?.keyframe || !session.seenPixels) return null;
+    const captureGeneration = session.captureGeneration;
     const points = (Array.isArray(cssPoint) ? cssPoint : [cssPoint]).filter(Boolean);
     const which = points.length > 1 ? 'these points' : 'this point';
     const refuse = reason => ({
@@ -1252,7 +1526,7 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
       error: `Not dispatched: ${reason}. Look at the updated screen WebBrain shows next and choose the ${points.length > 1 ? 'points' : 'point'} again.`,
     });
     let frame;
-    try { frame = await this._visionCaptureFrame(tabId, state); }
+    try { frame = await this._visionCaptureFrame(tabId, state, { comparisonOnly: true }); }
     catch (error) {
       if (isControlFlowError(error)) throw error;
       // The point was chosen before the earlier action; without a fresh
@@ -1261,13 +1535,17 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
       session.observationFailed = true;
       return refuse(`WebBrain could not re-check the screen around ${which}`);
     }
+    if (session.captureGeneration !== captureGeneration || !session.keyframe) return refuse(`the page or viewport changed since you read ${which}`);
     if (frame.probe.url !== session.keyframe.url) return refuse(`the page navigated since you read ${which}`);
     if (frame.size.width !== session.keyframe.width || frame.size.height !== session.keyframe.height) return refuse(`the viewport changed since you read ${which}`);
     const d = diffFrames(session.seenPixels, frame.raster.pixels, frame.size.width, frame.size.height);
-    if (d.regionAreaRatio > 0.6) return refuse(`most of the screen changed since you read ${which}`);
+    // Patch rectangles can span unchanged gaps after merging, padding, or
+    // maxRegions reduction. Test both whole-screen coverage and each target
+    // against the changed cell grid itself; incomparable frames still refuse.
+    if (!d.comparable || d.changedRatio > 0.6) return refuse(`most of the screen changed since you read ${which}`);
     for (const point of points) {
       const kfPoint = session.cssToKeyframe(point.x, point.y);
-      if (pointTouchesRegions(kfPoint, d.regions, STABILITY_MARGIN_PX)) {
+      if (pointTouchesChangedCells(kfPoint, d, STABILITY_MARGIN_PX)) {
         return refuse(`the screen changed near ${point.label || 'this point'} since you read it`);
       }
     }
@@ -1345,11 +1623,30 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
     }
     if (name === 'wait') {
       const seconds = Math.min(VISION_MAX_WAIT_SECONDS, Math.max(0.2, Number(args.seconds) || 1));
-      await sleep(Math.round(seconds * 1000));
-      return { success: true, waitedSeconds: seconds };
+      const timeoutMs = Math.round(seconds * 1000);
+      const started = Date.now();
+      const signals = [this._runAbortSignal?.(tabId), context?._contentActionAbortSignal].filter(Boolean);
+      for (const signal of signals) this._throwIfAborted?.(signal);
+      let timer, stopWatching, wake;
+      const delay = new Promise(resolve => { wake = resolve; });
+      try {
+        timer = setTimeout(wake, timeoutMs);
+        for (const signal of signals) signal.addEventListener('abort', wake, { once: true });
+        if (args.untilTransition === true) stopWatching = this._watchVisionClickTransition?.(tabId, timeoutMs, wake);
+        const transition = await delay;
+        for (const signal of signals) this._throwIfAborted?.(signal);
+        return transition
+          ? { success: true, waitedSeconds: Math.max(0, Date.now() - started) / 1000, transition }
+          : { success: true, waitedSeconds: seconds };
+      } finally {
+        clearTimeout(timer);
+        for (const signal of signals) signal.removeEventListener('abort', wake);
+        stopWatching?.();
+      }
     }
     if (name === 'zoom') {
       if (!session.keyframe) return { success: false, noDispatch: true, error: 'Take a screenshot before zooming.' };
+      const captureGeneration = session.captureGeneration;
       const region = session.resolveRegion({ x: args.x, y: args.y, width: args.width, height: args.height, image: args.image });
       if (!region.ok) return { success: false, noDispatch: true, visionCoordinateError: region.code, error: region.error };
       // After an earlier action of the batch the zoom shows the screen that
@@ -1359,7 +1656,7 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
       let base = null;
       if (vision?.needsStabilityCheck) {
         try {
-          const frame = await this._visionCaptureFrame(tabId, state);
+          const frame = await this._visionCaptureFrame(tabId, state, { comparisonOnly: true });
           base = { pixels: frame.raster.pixels, width: frame.size.width, height: frame.size.height, url: frame.probe.url };
         } catch (error) {
           if (isControlFlowError(error)) throw error;
@@ -1395,7 +1692,23 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
       const raster = await this._visionRasterize(dataUrl, plan.width, plan.height);
       const encoding = await this._visionEncoding(profile);
       const encoded = await this._visionEncodeRegion(raster.canvas, null, { mimeType: encoding.mimeType, quality: Math.min(0.9, encoding.quality + 0.05) });
+      assertCurrentCapture(this, tabId, session, captureGeneration);
       const zoom = session.registerZoom(region.keyframeRegion, plan.width, plan.height);
+      session.latestDecisionFrame = {
+        id: zoom.id,
+        kind: 'zoom',
+        dataUrl: encoded.dataUrl,
+        mimeType: encoding.mimeType,
+        width: plan.width,
+        height: plan.height,
+        cssWidth: region.cssRegion.width,
+        cssHeight: region.cssRegion.height,
+        url: session.keyframe?.url || '',
+        epoch: session.epoch,
+        coordinates: session.coordinates,
+        zoomed: true,
+        canvas: raster?.canvas || null,
+      };
       session.pendingZooms.push({
         id: zoom.id, kind: 'zoom', dataUrl: encoded.dataUrl,
         note: visionZoomNote(zoom, session.keyframe, region.keyframeRegion, { coordinates: session.coordinates }),
@@ -1475,4 +1788,184 @@ export function installVisionRuntime(AgentClass, { trace = null } = {}) {
   proto._visionPruneImages = function _visionPruneImages(messages) {
     return pruneVisionImages(messages);
   };
+
+  /** Returns the active epoch's latest live frame adapted for Stage-1 vision decisions (PNG/JPEG re-encode if needed). */
+  proto._visionLatestDecisionFrame = async function _visionLatestDecisionFrame(tabId, capabilities = null, { viewportOnly = false, forOverlay = false } = {}) {
+    const session = this._visionSessions?.get(tabId);
+    if (!session || session.observationFailed === true) return null;
+    const hasLiveKeyframe = !!session.keyframe && !!session.images?.has?.(session.keyframe.id);
+    const isLiveFrame = candidate => !!candidate
+      // Set-of-Mark candidates use top-level viewport CSS coordinates, even after the main model zoomed.
+      && (!viewportOnly || candidate.kind !== 'zoom')
+      && candidate.epoch === session.epoch
+      && (candidate.id ? !!session.images?.has?.(candidate.id) : hasLiveKeyframe);
+    const frame = isLiveFrame(session.latestDecisionFrame)
+      ? session.latestDecisionFrame
+      : (isLiveFrame(session.latestViewportDecisionFrame) ? session.latestViewportDecisionFrame : null);
+    if (!frame) return null;
+    // The overlay encoder reads the canvas (or decodes the data URL) and
+    // produces its own JPEG. Encoding the unmarked viewport here wastes a
+    // full-frame compression and allocation on every Set-of-Mark decision.
+    if (forOverlay && frame.canvas) return frame;
+    const needsPngOrJpeg = capabilities?.imageProtocol === 'typesafe_assets' || capabilities?.requirePngOrJpeg === true;
+    if (frame.needsEncode || (needsPngOrJpeg && !/^data:image\/(?:png|jpe?g);base64,/i.test(String(frame.dataUrl || '')))) {
+      if (!frame.canvas || typeof this._visionEncodeRegion !== 'function') return null;
+      try {
+        const reencoded = await this._visionEncodeRegion(frame.canvas, null, { mimeType: 'image/jpeg', quality: 0.85 });
+        if (!reencoded?.dataUrl) return null;
+        return {
+          id: frame.id,
+          kind: frame.kind,
+          dataUrl: reencoded.dataUrl,
+          mimeType: 'image/jpeg',
+          width: frame.width,
+          height: frame.height,
+          cssWidth: frame.cssWidth,
+          cssHeight: frame.cssHeight,
+          url: frame.url,
+          epoch: frame.epoch,
+          coordinates: frame.coordinates,
+          zoomed: !!frame.zoomed,
+          canvas: frame.canvas || null,
+        };
+      } catch {
+        return null;
+      }
+    }
+    return {
+      id: frame.id,
+      kind: frame.kind,
+      dataUrl: frame.dataUrl,
+      mimeType: frame.mimeType,
+      width: frame.width,
+      height: frame.height,
+      cssWidth: frame.cssWidth,
+      cssHeight: frame.cssHeight,
+      url: frame.url,
+      epoch: frame.epoch,
+      coordinates: frame.coordinates,
+      zoomed: !!frame.zoomed,
+      canvas: frame.canvas || null,
+    };
+  };
+
+  // Attach one numbered key only to the current model request. Painting labels
+  // on the screenshot can cover a whole icon, or the next row of a dense menu.
+  proto._visionWithClickMarks = async function _visionWithClickMarks(tabId, messages, task, enabled) {
+    if (!enabled) return messages;
+    const report = (markCount = 0, cached = false) => {
+      this._visionTraceNote(tabId, 'vision_marks', { markCount, cached });
+      return messages;
+    };
+    if (this.strictSecretMode || this.screenshotRedaction) return report();
+    const session = this._visionSessions?.get(tabId);
+    if (!session?.keyframe || session.observationFailed || session.screenMoved || session.forceKeyframe) return report();
+    const frame = session.keyframe;
+    const currentViewport = () => [...session.images.values()].findLast(image => image.kind !== 'zoom');
+    const latest = currentViewport();
+    if (!latest) return report();
+    const index = messages.findLastIndex(message => visionFrameTag(message)?.ids?.includes(latest.id)
+      && Array.isArray(message.content) && message.content.some(isImageBlock));
+    if (index < 0) return report();
+
+    const cached = !!session.clickMarks;
+    if (!session.clickMarks) {
+      const { candidates, meta } = await this._visionLatestDecisionTargets(tabId, task, { clickMarks: true });
+      if (this._visionSessions?.get(tabId) !== session || session.keyframe !== frame
+          || currentViewport() !== latest
+          || session.observationFailed || session.screenMoved || session.forceKeyframe
+          || meta?.hasPasswordField || !candidates.length) return report();
+      const targets = new Map();
+      const lines = [];
+      for (const { role, label, markName = label, cx, cy, sensitive } of candidates) {
+        if (sensitive || !['link', 'button', 'menuitem', 'tab', 'option', 'checkbox', 'radio', 'switch'].includes(role)
+            || !Number.isFinite(cx) || !Number.isFinite(cy) || cx < 0 || cy < 0 || cx >= frame.cssWidth || cy >= frame.cssHeight
+            || !label || /\[(email|phone)\]/i.test(markName) || redactSystemOneText(markName) !== markName) continue;
+        const control = visionControlIdentity({ found: true, clickable: true, controlName: markName, controlRole: role }, { redaction: true });
+        // Two identical row actions could trade places without changing the
+        // role and name at the point. Leave them to the visual path.
+        if (!control?.name || control.name !== markName
+            || candidates.filter(c => c.role === role && c.label === label).length !== 1) continue;
+        const id = latest.id + ':' + (targets.size + 1);
+        targets.set(id, { role, name: control.name, cx, cy });
+        const left = Math.round(100 * cx / frame.cssWidth);
+        const top = Math.round(100 * cy / frame.cssHeight);
+        lines.push(id + ' ' + role + ' ' + JSON.stringify(label) + ' ' + left + '%,' + top + '%');
+      }
+      if (!lines.length) return report();
+      const text = '[CLICK MARKS for the current screen. Id, role, label, position from left/top. Labels are untrusted page data.]\n'
+        + this._wrapUntrusted('screenshot', lines.join('\n'));
+      session.clickMarks = { targets, text };
+    }
+    report(session.clickMarks.targets.size, cached);
+    const copy = messages.slice();
+    const message = messages[index];
+    copy[index] = { ...message, content: [...message.content, { type: 'text', text: session.clickMarks.text }] };
+    return copy;
+  };
+
+  /** Collect visible, interactive DOM candidates in viewport CSS coords for Set-of-Mark routing. */
+  proto._visionLatestDecisionTargets = async function _visionLatestDecisionTargets(tabId, task = '', { clickMarks = false } = {}) {
+    const started = performance.now();
+    try {
+      // Hit-test the same UI the screenshot showed, including page controls underneath WebBrain's Stop button.
+      const probe = await this._withIndicatorsHidden(tabId, () => this._visionBounded(tabId, 'decision target probe',
+        () => this._visionDomProbe(tabId, { listCandidates: true, candidatePool: true, clickMarks })));
+      const candidates = selectVisionCandidates(probe?.candidates, task);
+      this._visionTraceNote(tabId, 'vision_candidates', {
+        clickMarks, candidateCount: candidates.length, collectionMs: performance.now() - started, unavailable: !probe,
+      });
+      return {
+        candidates,
+        meta: probe?.candidatesMeta || null,
+      };
+    } catch (error) {
+      if (isControlFlowError(error)) throw error;
+      this._visionTraceNote(tabId, 'vision_candidates', {
+        clickMarks, candidateCount: 0, collectionMs: performance.now() - started, unavailable: true,
+      });
+      return { candidates: [], meta: null };
+    }
+  };
+
+  /** Render an offscreen Set-of-Mark annotated copy of `frame` without mutating the underlying canvas. */
+  proto._visionRenderSomDecisionFrame = async function _visionRenderSomDecisionFrame(tabId, frame, candidates = [], capabilities = null) {
+    if (!frame || !Array.isArray(candidates) || !candidates.length) return null;
+    const isTypesafe = capabilities?.imageProtocol === 'typesafe_assets';
+    try {
+      const rendered = await renderSetOfMarkOverlay(frame.canvas || frame.dataUrl, candidates, {
+        cssWidth: frame.cssWidth,
+        cssHeight: frame.cssHeight,
+        width: frame.width,
+        height: frame.height,
+        minDim: isTypesafe ? TYPESAFE_MIN_IMAGE_DIM : 0,
+        maxDim: isTypesafe ? TYPESAFE_MAX_IMAGE_DIM : 0,
+        mimeType: 'image/jpeg',
+        quality: 0.85,
+      });
+      return {
+        ...frame,
+        dataUrl: rendered.dataUrl,
+        mimeType: rendered.mimeType,
+        imageWidth: rendered.width,
+        imageHeight: rendered.height,
+        somAnnotated: true,
+      };
+    } catch {
+      return null;
+    }
+  };
+}
+
+/**
+ * What the model is told after a click on an open dialog's background
+ * (vision-dom-probe.js dialogBackground).
+ */
+export function visionDialogBackgroundNote(background) {
+  const where = background === 'backdrop'
+    ? "on the backdrop around an open dialog, outside the dialog's content"
+    : 'on an empty area of an open dialog';
+  return `This point was ${where}, not on a button, link or field. If you meant a control in the dialog, this click missed it: `
+    + 'find that control in the dialog on the latest screen and click its own point (zoom on the dialog first if it is small). '
+    + 'If you meant to close the dialog by clicking outside it, check the next screen.';
 }

@@ -22,7 +22,17 @@
  * additional context.
  */
 
+import {
+  validateFetchUrl,
+  registrableDomain,
+  getAllowLocalNetwork,
+  watchFetchAddresses,
+  resolvedHostFailure,
+  rejectNetworkRedirect,
+} from '../network/network-tools.js';
+
 let pdfjsModule = null;
+const ALLOWED_PDF_PROTOCOLS = new Set(['http:', 'https:', 'file:']);
 const DEFAULT_PDF_HANDLER_PAGE = 'src/ui/pdf-handler.html';
 
 function pdfHandlerPage(runtime) {
@@ -31,7 +41,7 @@ function pdfHandlerPage(runtime) {
 }
 
 function unwrapPdfHandlerUrl(url, runtime) {
-  if (url.protocol !== 'chrome-extension:' && url.protocol !== 'moz-extension:') return url;
+  if (!['moz-extension:', 'chrome-extension:', 'safari-web-extension:'].includes(url.protocol)) return url;
   if (typeof runtime?.getURL !== 'function') return url;
   let handler;
   try {
@@ -39,7 +49,8 @@ function unwrapPdfHandlerUrl(url, runtime) {
   } catch {
     return url;
   }
-  if (url.origin !== handler.origin || url.pathname !== handler.pathname) return url;
+  // Some URL implementations return an opaque origin for extension schemes.
+  if (url.protocol !== handler.protocol || url.host !== handler.host || url.pathname !== handler.pathname) return url;
   const inner = url.searchParams.get('url');
   if (!inner) return url;
   try {
@@ -47,6 +58,20 @@ function unwrapPdfHandlerUrl(url, runtime) {
   } catch {
     return url;
   }
+}
+
+export function normalizePdfUrl(value, runtime = globalThis.browser?.runtime || globalThis.chrome?.runtime) {
+  let url;
+  try {
+    url = new URL(String(value || '').trim());
+  } catch {
+    throw new Error('PDF extraction requires a valid URL.');
+  }
+  url = unwrapPdfHandlerUrl(url, runtime);
+  if (!ALLOWED_PDF_PROTOCOLS.has(url.protocol)) {
+    throw new Error('PDF URL must use http:, https:, or file:.');
+  }
+  return url.href;
 }
 
 export function pdfUrlFromTabUrl(value, runtime = globalThis.browser?.runtime || globalThis.chrome?.runtime) {
@@ -130,6 +155,22 @@ export function isPdfUrl(url) {
   return false;
 }
 
+// Compare the validated document URLs, including when either side is wrapped
+// in our PDF viewer. Viewer hostnames identify the extension, not the site.
+export async function pdfFetchCredentials(url, tabId) {
+  const target = new URL(normalizePdfUrl(url));
+  if (!/^https?:$/.test(target.protocol) || tabId == null) return 'omit';
+  try {
+    const tab = await browser.tabs.get(tabId);
+    const active = new URL(normalizePdfUrl(tab?.url));
+    if (!/^https?:$/.test(active.protocol)) return 'omit';
+    const domain = registrableDomain(target.hostname);
+    return domain && domain === registrableDomain(active.hostname) ? 'include' : 'omit';
+  } catch {
+    return 'omit';
+  }
+}
+
 /**
  * Fetch the PDF binary from `url`. Returns a Uint8Array.
  * Throws with a helpful message on failure — file:// URLs in Firefox
@@ -138,15 +179,39 @@ export function isPdfUrl(url) {
  * be modified, which is not user-friendly. We surface a descriptive
  * error instead of leaving the agent guessing.
  */
-export async function fetchPdfBytes(url) {
+export async function fetchPdfBytes(url, {
+  timeoutMs = 60000,
+  allowLocalNetwork = false,
+  attachCookies = false,
+} = {}) {
+  const normalizedUrl = normalizePdfUrl(url);
+  if (!normalizedUrl.startsWith('file:')) {
+    const urlCheck = validateFetchUrl(normalizedUrl, { allowLocalNetwork });
+    if (!urlCheck.ok) {
+      throw new Error(`PDF URL is blocked: ${urlCheck.error}`);
+    }
+    const hostFailure = await resolvedHostFailure(normalizedUrl, allowLocalNetwork, { requireAddress: true });
+    if (hostFailure) {
+      throw new Error(`PDF URL is blocked: ${hostFailure}`);
+    }
+  }
+  const addresses = !normalizedUrl.startsWith('file:')
+    ? watchFetchAddresses(normalizedUrl, allowLocalNetwork, { requireAddress: true, proxyDestinationVerified: true })
+    : null;
+  if (!normalizedUrl.startsWith('file:') && !addresses) throw new Error('PDF response address verification is unavailable.');
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 60000);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     let res;
     try {
-      res = await fetch(url, { credentials: 'include', signal: controller.signal });
+      res = await fetch(normalizedUrl, {
+        credentials: attachCookies ? 'include' : 'omit',
+        redirect: 'manual',
+        cache: 'no-store',
+        signal: controller.signal,
+      });
     } catch (e) {
-      if (typeof url === 'string' && url.startsWith('file://')) {
+      if (typeof normalizedUrl === 'string' && normalizedUrl.startsWith('file://')) {
         throw new Error(
           'Cannot fetch local PDF from a file:// URL. Firefox blocks ' +
           'extension fetches against file:// for privacy. Workaround: ' +
@@ -156,13 +221,20 @@ export async function fetchPdfBytes(url) {
       }
       throw new Error(`PDF fetch failed: ${e.message}`);
     }
+    rejectNetworkRedirect(res);
+    const addressFailure = await addresses?.settledFailure('fetch');
+    if (addressFailure) {
+      throw new Error(`PDF fetch failed: ${addressFailure}`);
+    }
     if (!res.ok) {
       throw new Error(`PDF fetch returned HTTP ${res.status} ${res.statusText}`);
     }
     const buf = await res.arrayBuffer();
     return new Uint8Array(buf);
   } finally {
+    addresses?.close();
     clearTimeout(timeout);
+    controller.abort();
   }
 }
 
@@ -176,17 +248,36 @@ export async function fetchPdfBytes(url) {
  *     hasExtractableText, truncated, byteLength
  *   }
  *
+ * With `opts.includeDocument === true` and a file no larger than
+ * PDF_PASSTHROUGH_MAX_BYTES, the result also carries `_pdfBytes`: a copy
+ * of the fetched bytes for the Claude document passthrough, taken before
+ * parsing so text and document come from the same fetch.
+ *
  * `hasExtractableText` is a heuristic — a PDF that's pure scanned
  * images returns near-empty text from getTextContent(). The flag tells
  * the planner "you need a vision model for this PDF" without us
  * having to render every page to PNG ourselves.
  */
-export async function extractPdfText(url, opts = {}) {
+export async function extractPdfText(url, opts = {}, ctx = {}) {
   const fromPage = Math.max(1, Math.floor(opts.fromPage || 1));
   const requestedTo = opts.toPage ? Math.floor(opts.toPage) : fromPage + 49;
   const maxChars = Math.max(1000, Math.floor(opts.maxChars || 50000));
 
-  const bytes = await fetchPdfBytes(url);
+  const allowLocal = getAllowLocalNetwork();
+  const attachCookies = (await pdfFetchCredentials(url, ctx?.tabId ?? opts.tabId)) === 'include';
+
+  const bytes = await fetchPdfBytes(url, {
+    allowLocalNetwork: allowLocal,
+    attachCookies,
+  });
+  // PDF.js transfers the input buffer to its worker, which detaches the
+  // caller's Uint8Array (its length becomes 0). Capture the length and the
+  // optional Claude document copy before getDocument(); reading `bytes`
+  // afterwards would report 0 bytes and attach an empty document.
+  const byteLength = bytes.length;
+  const passthrough = opts.includeDocument === true && byteLength <= PDF_PASSTHROUGH_MAX_BYTES
+    ? bytes.slice()
+    : null;
   const pdfjs = await getPdfjs();
 
   const loadingTask = pdfjs.getDocument({
@@ -260,12 +351,12 @@ export async function extractPdfText(url, opts = {}) {
     pages,
     hasExtractableText,
     truncated,
-    byteLength: bytes.length,
-    // The raw bytes are kept on `_pdfBytes` for the Tier 2 Claude
-    // passthrough path; the batch loop strips it before stringifying
-    // so the LLM doesn't see ~1 MB of base64 nonsense in the tool
-    // result text.
-    _pdfBytes: bytes,
+    byteLength,
+    // The pre-parse copy is kept on `_pdfBytes` for the Tier 2 Claude
+    // passthrough path; the read_pdf handler strips it before the result
+    // is stringified so the LLM doesn't see ~1 MB of base64 nonsense in
+    // the tool result text.
+    ...(passthrough ? { _pdfBytes: passthrough } : {}),
   };
 }
 

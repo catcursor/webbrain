@@ -7,7 +7,9 @@ import { isCredentialField } from './credential-fields.js';
 function isOwnNewTabPage(url) {
   try {
     const api = globalThis.browser?.runtime?.getURL ? globalThis.browser : globalThis.chrome;
-    const own = new URL(api.runtime.getURL('newtab/index.html'));
+    const page = api.runtime.getManifest().chrome_url_overrides?.newtab;
+    if (!page) return false;
+    const own = new URL(api.runtime.getURL(page));
     const candidate = new URL(url);
     return candidate.protocol === own.protocol && candidate.host === own.host && candidate.pathname === own.pathname;
   } catch {
@@ -205,7 +207,8 @@ export function observeMemoryPageInPage(args = {}) {
   } else if (['type_text', 'press_keys'].includes(args.toolName)) element = document.activeElement;
   const fieldFacts = metadata(element), { type, name } = fieldFacts;
   const credential = sensitive(fieldFacts);
-  const label = clip(safeText(element?.getAttribute?.('aria-label') || element?.innerText || element?.getAttribute?.('title') || ''), 512);
+  const controlValue = element?.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(type) ? element.value : '';
+  const label = clip(safeText(element?.getAttribute?.('aria-label') || element?.innerText || controlValue || element?.getAttribute?.('title') || ''), 512);
   const form = element?.form || element?.closest?.('form');
   // Gmail saves compose edits as owner drafts. They are not delivery actions
   // and must not reserve the email's one-send memory entry. This fact comes
@@ -259,6 +262,25 @@ export function observeMemoryPageInPage(args = {}) {
   }
   const links = [];
   const identifiers = [];
+  // WordPress classic editors identify a saved draft with post_ID even while
+  // the address remains post-new.php. The generic editor URL is not the post.
+  // Read only the native record field and permalink, never arbitrary hidden
+  // values (which include nonces). Keep publication subject identity available
+  // both at the editor's submit control and on the resulting public article.
+  if (/\/wp-admin\/post(?:-new)?\.php$/.test(location.pathname)) {
+    const editor = document.querySelector('form#post');
+    const ids = editor?.querySelectorAll('input[type="hidden"][name="post_ID"]') || [];
+    const id = ids.length === 1 ? ids[0].value : '';
+    if (editor?.method.toLowerCase() === 'post' && /^[1-9]\d{0,15}$/.test(id)) {
+      identifiers.push({ namespace: location.hostname + ':wordpress.post', id });
+      for (const anchor of editor.querySelectorAll('#sample-permalink a[href],#view-post-btn a[href]')) {
+        try { if (new URL(anchor.href).origin === location.origin) links.push(anchor.href); } catch {}
+      }
+    }
+  } else if (document.querySelector('link[rel="https://api.w.org/"]')) {
+    const ids = Array.from(document.body?.classList || []).map(value => /^postid-([1-9]\d{0,15})$/.exec(value)?.[1]).filter(Boolean);
+    if (ids.length === 1) identifiers.push({ namespace: location.hostname + ':wordpress.post', id: ids[0] });
+  }
   for (let current = element, depth = 0; current && depth < 5; depth++, current = current.parentElement) {
     const anchor = current.tagName === 'A' ? current : null;
     if (anchor?.href) links.push(anchor.href);
@@ -514,6 +536,14 @@ export class BotMemorySession {
   }
   async afterTool(tabId, name, args, result, prepared) {
     const reservation = prepared?.reservation;
+    const ownPending = reservation && this.pending.get(reservation.attemptId);
+    if (ownPending && prepared.executionTaskKey && result?.dispatched === true
+        && result?.nativeInputAcknowledged === true && result?.observationInterrupted === true
+        && result?.outcomeUnknown === true) {
+      // The agent appends authoritative navigation information after this call.
+      // Keep this private object reference so the later observation can use it.
+      ownPending.executionEvidence = { taskKey: prepared.executionTaskKey, guard: prepared.executionGuard, result };
+    }
     if (reservation && (result?.noDispatch === true || result?.dispatched === false)) {
       const pending = this.pending.get(reservation.attemptId);
       const observedTarget = pending?.observation.targets.find(target => memoryTargetIdentity(target) === memoryTargetIdentity(reservation.target));
@@ -525,12 +555,27 @@ export class BotMemorySession {
         this.pending.delete(reservation.attemptId);
       }
     }
+    const reconciledActions = [];
     if (OBSERVATION_TOOLS.has(name) && result && result.success !== false && !result.error) {
-      for (const attemptId of this.pending.keys()) await this.verify(tabId, attemptId, name, result);
+      for (const [attemptId, pending] of this.pending) {
+        const verification = await this.verify(tabId, attemptId, name, result);
+        const action = this.reconciledAction(attemptId, pending, verification);
+        if (action) reconciledActions.push(action);
+      }
     }
     if (name === 'scratchpad_write' && typeof args?.text === 'string') {
       await this.call('scratchpad', { text: compact(args.text, 4000), replace: args.replace === true });
     }
+    return reconciledActions;
+  }
+  reconciledAction(attemptId, pending, verification) {
+    const verified = verification?.verified === true || verification?.status === 'verified' || verification?.attempt?.status === 'verified';
+    const action = pending?.executionEvidence?.result;
+    if (!verified || action?.pageUrlChanged !== true || typeof action.previousUrl !== 'string'
+        || typeof action.currentUrl !== 'string' || action.previousUrl === action.currentUrl
+        || this.lastObservation?.url !== action.currentUrl
+        || (verification?.attempt?.id && verification.attempt.id !== attemptId)) return null;
+    return { attemptId, taskKey: pending.executionEvidence.taskKey, guard: pending.executionEvidence.guard };
   }
   async verify(tabId, attemptId, name = 'bot_memory_verify', toolResult = null) {
     const pending = this.pending.get(attemptId) || this.knownAttempts.get(attemptId);

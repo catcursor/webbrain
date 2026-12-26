@@ -8,7 +8,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'dist' / 'self-hosted'
-VERSION = json.loads((ROOT / 'package.json').read_text())['version']
+VERSION = json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))['version']
 
 
 def build():
@@ -17,13 +17,13 @@ def build():
     outputs = []
     for browser, suffix in [('chrome', 'zip'), ('firefox', 'xpi')]:
         source = ROOT / 'src' / browser
-        manifest = json.loads((source / 'manifest.json').read_text())
+        manifest = json.loads((source / 'manifest.json').read_text(encoding='utf-8'))
         if manifest['version'] != VERSION:
             raise ValueError(f'{browser} manifest version differs from package.json')
         name = f'webbrain-{browser}-selfhosted-{VERSION}.{suffix}'
         output = OUT / name
-        # Use tracked files plus the fork's explicitly added source/test files.
-        tracked = subprocess.check_output(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '--', f'src/{browser}'], cwd=ROOT, text=True).splitlines()
+        # Package tracked paths only, including non-ASCII filenames.
+        tracked = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--', f'src/{browser}'], cwd=ROOT).decode('utf-8').rstrip('\0').split('\0')
         with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
             for relative in sorted(set(tracked)):
                 path = ROOT / relative

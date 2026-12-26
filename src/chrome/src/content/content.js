@@ -90,9 +90,46 @@
   }
 
   /**
+   * Extract embedded document/slide text from Google Docs or Google Slides
+   * inline DOCS_modelChunk scripts when the editor surface is canvas-rendered.
+   */
+  function extractGoogleWorkspaceCanvasText() {
+    try {
+      if (window.location.hostname !== 'docs.google.com') return '';
+      if (!/^\/(?:document|presentation)\/(?:u\/\d+\/)?d\/[\w-]+/i.test(window.location.pathname || '')) return '';
+      const chunks = [];
+      const scripts = document.querySelectorAll('script:not([src])');
+      const chunkStringRe = /"s"\s*:\s*"((?:\\.|[^"\\])*)"/g;
+      for (const script of scripts) {
+        const code = script.textContent || '';
+        if (!code.includes('DOCS_modelChunk')) continue;
+        let match;
+        chunkStringRe.lastIndex = 0;
+        while ((match = chunkStringRe.exec(code)) !== null) {
+          try {
+            const decoded = JSON.parse(`"${match[1]}"`)
+              .replace(/[\r\u000b]/g, '\n')
+              .replace(/[\u0000-\u0008\u000c\u000e-\u001f\ue000-\uf8ff]/g, '');
+            if (decoded) chunks.push(decoded);
+          } catch {}
+        }
+      }
+      return chunks.join('').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  function formatGoogleWorkspaceSnapshotText(text) {
+    return `[Initial page-load snapshot from DOCS_modelChunk — edits made after page load may not appear here; use fetch_url on /mobilebasic (Docs) or /htmlpresent (Slides) for current saved text]\n\n${text}`;
+  }
+
+  /**
    * Extract readable text content from the page.
    */
   function getPageText() {
+    const googleCanvasText = extractGoogleWorkspaceCanvasText();
+    if (googleCanvasText) return formatGoogleWorkspaceSnapshotText(googleCanvasText);
     // Try to get article/main content first
     const selectors = ['article', 'main', '[role="main"]', '.content', '#content'];
     for (const sel of selectors) {
@@ -634,6 +671,37 @@
       if (dialog.matches(':modal')) return true;
     } catch {}
     return dialog.getAttribute('aria-modal') === 'true';
+  }
+
+  // Navigation Timing is browser-supplied. A redirect alone (or a link to a
+  // login page) says nothing about access. Return no form data or controls.
+  function askReadBarrier() {
+    const nav = performance.getEntriesByType('navigation')[0];
+    if (!nav || nav.name !== location.href) return null;
+    let kind;
+    if (nav.responseStatus === 401 || nav.responseStatus === 403) {
+      kind = 'http_' + nav.responseStatus;
+    } else if (nav.redirectCount > 0) {
+      const visible = el => !el.disabled && isVisiblyInteractive(el)
+        && el.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) !== false;
+      const fields = Array.from(document.querySelectorAll('input[type="password"]')).filter(input =>
+        input.form && visible(input));
+      if (fields.length !== 1 || fields[0].autocomplete === 'new-password') return null;
+      const password = fields[0];
+      const rect = password.getBoundingClientRect();
+      if (document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) !== password) return null;
+      const form = password.form;
+      if (form.closest('header, footer, nav, aside, [role="complementary"]')) return null;
+      const controls = Array.from(form.elements);
+      const username = controls.some(el => el.tagName === 'INPUT'
+        && ['text', 'email', 'tel'].includes(el.type) && visible(el));
+      const submit = controls.some(el => el.type === 'submit' && visible(el));
+      if (!username || !submit) return null;
+      kind = 'redirected_credential_form';
+    } else {
+      return null;
+    }
+    return { kind, documentToken: _axDocumentToken() };
   }
 
   function _hasVisibleBox(el, minWidth = 1, minHeight = 1) {
@@ -2292,6 +2360,11 @@
     if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) {
       return { success: false, dispatched: false, noDispatch: true, error: 'The point is outside the viewport.' };
     }
+    // WebBrain's own Stop button (agent-visual-indicator.js, top document
+    // only) is not in the screenshots the point was read from: it moves out
+    // of the way of the press and of a drag's end before anything is found
+    // at the point, so the input reaches the page there.
+    window.__webbrainAgentIndicator?.keepClear?.(type === 'drag' ? [{ x, y }, { x: Number(params.toX), y: Number(params.toY) }] : [{ x, y }]);
     const hit = _visionTargetAt(x, y);
     if (!hit) return { success: false, dispatched: false, noDispatch: true, error: 'Nothing is rendered at that point.' };
     if (hit.unmappable) {
@@ -3182,13 +3255,285 @@
     };
   }
 
+  // ── Native date and time fields ─────────────────────────────────────
+  // <input type=date|time|datetime-local|month|week> draws its value in the
+  // browser's locale (20.11.2026, 11/20/2026, ...) as segments that take
+  // keystrokes in that locale's order, and it ignores inserted text. Its
+  // value is one locale-independent string (2026-11-20). type_text reads the
+  // requested text as exactly one such value and sets it the way the
+  // browser's own picker does (the value, then input and change events), or
+  // refuses text it cannot read as one value before touching the field.
+  // Shared verbatim by both builds (test/native-date-input.mjs).
+  const _NATIVE_DATE_INPUT_FORMATS = Object.freeze({
+    date: Object.freeze({ noun: 'date', format: 'YYYY-MM-DD', example: '2026-11-20' }),
+    time: Object.freeze({ noun: 'time', format: 'HH:MM (24-hour)', example: '14:30' }),
+    'datetime-local': Object.freeze({ noun: 'date and time', format: 'YYYY-MM-DDTHH:MM', example: '2026-11-20T14:30' }),
+    month: Object.freeze({ noun: 'month', format: 'YYYY-MM', example: '2026-11' }),
+    week: Object.freeze({ noun: 'week', format: 'YYYY-Www', example: '2026-W47' }),
+  });
+
+  // The canonical value for `text` in a field of this type ({value}), or why
+  // it is not one ({error}). Accepts the ISO value itself and common written
+  // forms (English month names, a 12-hour clock, a day-first or month-first
+  // date whose order the numbers prove); never guesses an ambiguous order.
+  function _parseNativeDateInputValue(type, text) {
+    const spec = _NATIVE_DATE_INPUT_FORMATS[type];
+    if (!spec) return { error: 'This is not a native date or time field.' };
+    const raw = String(text ?? '').trim();
+    const fail = detail => ({
+      error: `${detail} This is a native ${spec.noun} field (<input type="${type}">): it takes one value, not typed keystrokes. `
+        + `Pass it as ${spec.format}, for example type_text({text: "${spec.example}"}). Nothing was typed.`,
+    });
+    const unreadable = () => fail(`"${raw.slice(0, 80)}" could not be read as one ${spec.noun}.`);
+    if (!raw) return { value: '' };
+    const s = raw.toLowerCase()
+      .replace(/(\d)(?:st|nd|rd|th)\b/g, '$1')
+      .replace(/\b(?:the|of)\b/g, ' ')
+      .replace(/,/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const pad = (number, width = 2) => String(number).padStart(width, '0');
+    const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+    const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+    const named = (names, word) => {
+      const prefix = String(word || '').replace(/\.$/, '');
+      return prefix.length >= 3 ? names.findIndex(name => name.startsWith(prefix)) : -1;
+    };
+    const utc = (year, month, day) => {
+      const at = new Date(0);
+      at.setUTCFullYear(year, month - 1, day);
+      return at;
+    };
+    const daysIn = (year, month) => utc(year, month + 1, 0).getUTCDate();
+    const validYearMonth = (year, month) => year >= 1 && month >= 1 && month <= 12;
+    // {year, month, day}, {error} for a date the text names but that cannot
+    // be (or could be two), or null when the text is no date at all.
+    const readDate = value => {
+      let rest = value;
+      let weekday = -1;
+      const lead = /^([a-z]+)\.? (.+)$/.exec(rest);
+      if (lead && named(WEEKDAYS, lead[1]) >= 0) {
+        weekday = named(WEEKDAYS, lead[1]);
+        rest = lead[2];
+      }
+      let year, month, day, match;
+      if ((match = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(rest))) {
+        [year, month, day] = [+match[1], +match[2], +match[3]];
+      } else if ((match = /^([a-z]+)\.?[ -](\d{1,2})[ -](\d{4})$/.exec(rest))) {
+        [year, month, day] = [+match[3], named(MONTHS, match[1]) + 1, +match[2]];
+      } else if ((match = /^(\d{1,2})[ ./-]([a-z]+)\.?[ ./-](\d{4})$/.exec(rest))) {
+        [year, month, day] = [+match[3], named(MONTHS, match[2]) + 1, +match[1]];
+      } else if ((match = /^(\d{4})[ -]([a-z]+)\.?[ -](\d{1,2})$/.exec(rest))) {
+        [year, month, day] = [+match[1], named(MONTHS, match[2]) + 1, +match[3]];
+      } else if ((match = /^(\d{1,2})([./-])(\d{1,2})\2(\d{4})$/.exec(rest))) {
+        const [first, second] = [+match[1], +match[3]];
+        year = +match[4];
+        if (first === second || (first > 12) !== (second > 12)) {
+          [day, month] = first > 12 ? [first, second] : [second, first];
+        } else if (first <= 12 && second <= 12) {
+          return { error: `"${raw.slice(0, 80)}" could be read day-first or month-first.` };
+        } else return { error: `"${raw.slice(0, 80)}" is not a real date.` };
+      } else return null;
+      if (!month) return null;
+      if (!validYearMonth(year, month) || !(day >= 1 && day <= daysIn(year, month))) {
+        return { error: `"${raw.slice(0, 80)}" is not a real date.` };
+      }
+      if (weekday >= 0 && utc(year, month, day).getUTCDay() !== weekday) {
+        return { error: `"${raw.slice(0, 80)}" names a weekday that date does not fall on.` };
+      }
+      return { year, month, day };
+    };
+    // "HH:MM", "HH:MM:SS" or "HH:MM:SS.mmm", or null.
+    const readTime = value => {
+      let hour, minute = 0, second = 0, fraction = 0, match;
+      if ((match = /^(\d{1,2})(?::(\d{2})(?::(\d{2}))?)? ?([ap])\.?m\.?$/.exec(value))) {
+        hour = +match[1];
+        if (hour < 1 || hour > 12) return null;
+        hour = hour % 12 + (match[4] === 'p' ? 12 : 0);
+        [minute, second] = [+(match[2] || 0), +(match[3] || 0)];
+      } else if ((match = /^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(value))) {
+        [hour, minute, second] = [+match[1], +match[2], +(match[3] || 0)];
+        fraction = match[4] ? +match[4].padEnd(3, '0') : 0;
+      } else return null;
+      if (hour > 23 || minute > 59 || second > 59) return null;
+      return `${pad(hour)}:${pad(minute)}${second || fraction ? `:${pad(second)}${fraction ? `.${pad(fraction, 3)}` : ''}` : ''}`;
+    };
+    const dateValue = date => `${pad(date.year, 4)}-${pad(date.month)}-${pad(date.day)}`;
+    if (type === 'date') {
+      const date = readDate(s);
+      return !date ? unreadable() : date.error ? fail(date.error) : { value: dateValue(date) };
+    }
+    if (type === 'time') {
+      const time = readTime(s);
+      return time ? { value: time } : unreadable();
+    }
+    if (type === 'datetime-local') {
+      const parts = /^(\d{4}-\d{1,2}-\d{1,2})[t ](.+)$/.exec(s)
+        || /^(.+?)(?: at)? (\d{1,2}(?::\d{2}(?::\d{2}(?:\.\d{1,3})?)?)? ?(?:[ap]\.?m\.?)?)$/.exec(s);
+      if (!parts) return readDate(s) ? fail(`"${raw.slice(0, 80)}" has no time of day.`) : unreadable();
+      const date = readDate(parts[1]);
+      const time = readTime(parts[2]);
+      if (date?.error) return fail(date.error);
+      return date && time ? { value: `${dateValue(date)}T${time}` } : unreadable();
+    }
+    if (type === 'month') {
+      let year, month, match;
+      if ((match = /^(\d{4})[-/.](\d{1,2})$/.exec(s))) [year, month] = [+match[1], +match[2]];
+      else if ((match = /^(\d{1,2})[-/.](\d{4})$/.exec(s))) [year, month] = [+match[2], +match[1]];
+      else if ((match = /^([a-z]+)\.?[ -](\d{4})$/.exec(s))) [year, month] = [+match[2], named(MONTHS, match[1]) + 1];
+      else if ((match = /^(\d{4})[ -]([a-z]+)\.?$/.exec(s))) [year, month] = [+match[1], named(MONTHS, match[2]) + 1];
+      else return unreadable();
+      if (!month) return unreadable();
+      return validYearMonth(year, month) ? { value: `${pad(year, 4)}-${pad(month)}` } : fail(`"${raw.slice(0, 80)}" is not a real month.`);
+    }
+    // week
+    let year, week, match;
+    if ((match = /^(\d{4})[ -]?w ?(\d{1,2})$/.exec(s))) [year, week] = [+match[1], +match[2]];
+    else if ((match = /^(?:week|wk|w)\.? ?(\d{1,2}) (\d{4})$/.exec(s))) [year, week] = [+match[2], +match[1]];
+    else if ((match = /^(\d{4}) (?:week|wk)\.? ?(\d{1,2})$/.exec(s))) [year, week] = [+match[1], +match[2]];
+    else return unreadable();
+    // An ISO year has 53 weeks when it starts on a Thursday, or on a
+    // Wednesday in a leap year.
+    const startsOn = year >= 1 ? utc(year, 1, 1).getUTCDay() : -1;
+    const weeks = startsOn === 4 || (startsOn === 3 && daysIn(year, 2) === 29) ? 53 : 52;
+    return year >= 1 && week >= 1 && week <= weeks
+      ? { value: `${pad(year, 4)}-W${pad(week)}` }
+      : fail(`"${raw.slice(0, 80)}" is not a real week (${pad(year, 4)} has ${weeks}).`);
+  }
+
+  // The native date or time type of an <input>, or '' for any other element
+  // (a type the browser does not support reads back as "text").
+  function _nativeDateInputType(el) {
+    if (String(el?.tagName || '').toUpperCase() !== 'INPUT') return '';
+    const type = String(el.type || '').toLowerCase();
+    return Object.prototype.hasOwnProperty.call(_NATIVE_DATE_INPUT_FORMATS, type) ? type : '';
+  }
+
+  async function _fillNativeDateInput(el, type, text, actionDeadlineExpired = () => false) {
+    const spec = _NATIVE_DATE_INPUT_FORMATS[type];
+    const fieldMeta = _fieldMeta(el);
+    let dispatched = false;
+    const deadlineFailure = () => ({
+      success: false,
+      dispatched,
+      ...(dispatched
+        ? { outcomeUnknown: true, retryable: false }
+        : { noDispatch: true, outcomeUnknown: false, retryable: true }),
+      deadlineExpired: true,
+      error: dispatched
+        ? `The page action deadline expired while the ${spec.noun} was being set.`
+        : `The page action deadline expired before the ${spec.noun} was set.`,
+    });
+    const parsed = _parseNativeDateInputValue(type, text);
+    if (typeof parsed.value !== 'string') {
+      return { success: false, dispatched: false, noDispatch: true, retryable: false,
+        nativeDateInput: type, expectedFormat: spec.format, error: parsed.error, fieldMeta };
+    }
+    if (el.disabled || el.readOnly) {
+      return { success: false, dispatched: false, noDispatch: true, retryable: false, nativeDateInput: type,
+        error: `This ${spec.noun} field is ${el.disabled ? 'disabled' : 'read-only'}. Nothing was typed.`, fieldMeta };
+    }
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    if (actionDeadlineExpired()) return deadlineFailure();
+    const dispatchResult = withLocalPageDispatch(() => {
+      dispatched = true;
+      if (setter) setter.call(el, parsed.value);
+      else el.value = parsed.value;
+      if (actionDeadlineExpired()) return deadlineFailure();
+      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      if (actionDeadlineExpired()) return deadlineFailure();
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return null;
+    });
+    if (dispatchResult) return dispatchResult;
+    // A controlled field can reformat or revert the value on the next task.
+    await new Promise(resolve => setTimeout(resolve, SET_FIELD_VERIFY_DELAY_MS));
+    if (actionDeadlineExpired()) return deadlineFailure();
+    const actual = el.isConnected ? String(el.value ?? '') : null;
+    if (actual === null || _parseNativeDateInputValue(type, actual).value !== parsed.value) {
+      return {
+        success: false,
+        dispatched: true,
+        verified: false,
+        mutationMayHaveOccurred: true,
+        retryable: false,
+        method: 'native-date-value',
+        nativeDateInput: type,
+        expectedValue: parsed.value,
+        ...(actual === null ? {} : { actual: actual.slice(0, 100) }),
+        unverified: actual === null
+          ? { reason: 'element_replaced', reader: 'none' }
+          : { reason: 'readback_mismatch', reader: 'exact' },
+        readbackExact: actual !== null,
+        fieldMeta,
+        error: actual === null
+          ? `The ${spec.noun} field was replaced while its value was being set. Look at the page before trying again.`
+          : `The ${spec.noun} field reads back "${actual.slice(0, 100)}" instead of "${parsed.value}" after the page settled: the page rejected or changed the value. Look at the field before trying again.`,
+      };
+    }
+    const pageValidation = el.validity?.valid === false ? String(el.validationMessage || '').trim() : '';
+    return {
+      success: true,
+      dispatched: true,
+      verified: true,
+      method: 'native-date-value',
+      nativeDateInput: type,
+      value: parsed.value,
+      fieldMeta,
+      ...(pageValidation
+        ? { pageValidation, warning: `The field holds ${parsed.value || 'no value'}, but the page reports: ${pageValidation}` }
+        : {}),
+    };
+  }
+
   let _lastTypeFieldIdent = null;
+
+  /**
+   * The <option> of a native select that a typed label names: the exact
+   * label, else the exact value, else the label ignoring case and spacing,
+   * else the one label that contains the text. Two candidates at the step
+   * that matches are ambiguous and name nothing ("Alex" for two contacts
+   * called Alex), as is a disabled option, so a partial label never picks
+   * the first of several options. Returns { option } or { error } (with
+   * `ambiguous` and the candidate labels when it is ambiguous).
+   */
+  function _matchSelectOption(el, text) {
+    const options = Array.from(el?.options || []);
+    const label = option => String(option?.text || '').trim();
+    const fold = value => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const needle = String(text ?? '').trim();
+    const folded = fold(needle);
+    const list = labels => labels.length > 40 ? `${labels.slice(0, 40).join(', ')}, … (${labels.length - 40} more)` : labels.join(', ');
+    for (const matches of [
+      option => label(option) === needle,
+      option => option.value === needle,
+      option => !!folded && fold(label(option)) === folded,
+      option => !!folded && fold(label(option)).includes(folded),
+    ]) {
+      const found = options.filter(matches);
+      if (found.length > 1) {
+        const candidates = found.map(label);
+        return {
+          ambiguous: true,
+          candidates: candidates.slice(0, 20),
+          error: `"${needle}" matches more than one option (${list(candidates)}). Nothing was selected. Type the full label of the option you mean.`,
+        };
+      }
+      if (!found.length) continue;
+      const option = found[0];
+      if (option.disabled || option.closest?.('optgroup')?.disabled) {
+        return { error: `The option "${label(option)}" is disabled and cannot be chosen. Nothing was selected.` };
+      }
+      return { option };
+    }
+    return { error: `No option matches "${needle}". Nothing was selected. Options: ${list(options.map(label))}` };
+  }
 
   /**
    * Type text into an input/textarea.
    */
-  function typeText(params, actionDeadlineExpired = () => false) {
-    return _typeTextInner(params, actionDeadlineExpired);
+  function typeText(params, actionDeadlineExpired = () => false, enforceActionGuards = true) {
+    return _typeTextInner(params, actionDeadlineExpired, enforceActionGuards);
   }
 
   function withLocalPageDispatch(callback) {
@@ -3551,7 +3896,7 @@
     };
   }
 
-  async function _typeTextInner(params, actionDeadlineExpired = () => false) {
+  async function _typeTextInner(params, actionDeadlineExpired = () => false, enforceActionGuards = true) {
     let dispatched = false;
     const deadlineFailure = () => ({
       success: false,
@@ -3638,13 +3983,17 @@
     }
 
     // A cleared field must not be refilled with only a preview of itself.
-    const truncatedPreview = params.clear ? _truncatedPreviewReplacementFailure(el, typedText) : null;
+    const truncatedPreview = params.clear && enforceActionGuards ? _truncatedPreviewReplacementFailure(el, typedText) : null;
     if (truncatedPreview) return { ...truncatedPreview, fieldMeta: _fieldMeta(el) };
 
     if (actionDeadlineExpired()) return deadlineFailure();
     _withTypingPreparation('focus', el, () => el.focus());
     if (actionDeadlineExpired()) return deadlineFailure();
     showAgentWorkingTarget(el, 'type_text');
+    // A native date or time field takes one value, never keystrokes (and
+    // never trusted typing, whose keys would land in locale-ordered segments).
+    const nativeDateType = _nativeDateInputType(el);
+    if (nativeDateType) return _fillNativeDateInput(el, nativeDateType, typedText, actionDeadlineExpired);
     const beforeValue = String(el.isContentEditable ? (el.textContent || '') : (el.value || ''));
     const routeHrefBeforeType = location.href;
 
@@ -3652,23 +4001,30 @@
       return _insertContentEditableText(el, typedText, params.clear === true, actionDeadlineExpired);
     }
 
-    // <select>: match by value, then by visible option text.
-    // Use native setter to bypass React's value property wrapper.
+    // <select>: the option the label names (_matchSelectOption), chosen with
+    // the native setter to bypass React's value property wrapper.
     if (el instanceof HTMLSelectElement) {
-      const needle = (params.text || '').trim();
-      const byValue = Array.from(el.options).find(o => o.value === needle);
-      const byText = Array.from(el.options).find(o => o.text.trim() === needle)
-        || Array.from(el.options).find(o => o.text.trim().toLowerCase().includes(needle.toLowerCase()));
-      const match = byValue || byText;
-      if (!match) {
-        return noDispatchFailure(`No <option> matching "${params.text}" in select.`);
+      const { option: match, ...unmatched } = _matchSelectOption(el, params.text);
+      if (!match) return noDispatchFailure(unmatched.error, unmatched.ambiguous ? { ambiguous: true, candidates: unmatched.candidates } : {});
+      const label = option => String(option?.text || '').trim();
+      const shows = () => {
+        const selected = el.options[el.selectedIndex];
+        return el.isConnected && !!selected && selected.value === match.value && label(selected) === label(match);
+      };
+      // A person who picks the option already shown changes nothing.
+      if (el.selectedIndex === match.index) {
+        return { success: true, verified: true, dispatched: false, noDispatch: true, noop: true, method: 'select',
+          value: el.value, selectedText: label(match) };
       }
       const nativeSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
       if (actionDeadlineExpired()) return deadlineFailure();
+      // One selection, with the input and change events a person's choice fires.
       const dispatchResult = withLocalPageDispatch(() => {
         dispatched = true;
         if (nativeSetter) nativeSetter.call(el, match.value);
         else el.value = match.value;
+        // Options that share a value: choose the one the label named.
+        if (el.selectedIndex !== match.index) el.selectedIndex = match.index;
         if (actionDeadlineExpired()) return deadlineFailure();
         el.dispatchEvent(new Event('input', { bubbles: true }));
         if (actionDeadlineExpired()) return deadlineFailure();
@@ -3677,7 +4033,8 @@
       if (dispatchResult) return dispatchResult;
       await new Promise(resolve => setTimeout(resolve, 30));
       if (actionDeadlineExpired()) return deadlineFailure();
-      return { success: true, ...(el.isConnected && el.value === match.value ? { verified: true } : {}), method: 'select', value: el.value };
+      return { success: true, ...(shows() ? { verified: true } : {}), method: 'select', value: el.value,
+        selectedText: label(el.options[el.selectedIndex]) };
     }
 
     const proto = el instanceof HTMLTextAreaElement
@@ -4924,6 +5281,11 @@
         textSource = 'article (pre-gate)';
         return renderedArticleTextBeforeGate(articleRoot, gate.element) || gate.label;
       }
+      const googleCanvasText = !includeChrome ? extractGoogleWorkspaceCanvasText() : '';
+      if (googleCanvasText) {
+        textSource = 'google-docs-model (initial snapshot)';
+        return formatGoogleWorkspaceSnapshotText(googleCanvasText);
+      }
       for (const sel of ARTICLE_SELECTORS) {
         let el;
         try { el = document.querySelector(sel); } catch { continue; }
@@ -5966,13 +6328,15 @@
   const TRUNCATED_PREVIEW_MIN_HIDDEN = 10;
   // Every cut marker the runtime appends to model-visible text, exactly as
   // written there (agent.js, conversation-persistence.js, page-monitor.js,
-  // completion-invariant.js, otp-email-tool.js, the PDF readers, the
-  // network inspector, error-format.js and the chat and selection stores).
+  // completion-invariant.js, otp-email-tool.js, page-read-coverage.js, the
+  // PDF readers, the network inspector, error-format.js and the chat and
+  // selection stores).
   // test/improver-content-truncated-replacement.mjs keeps it complete.
   const TRUNCATED_PREVIEW_MARKERS = Object.freeze([
     '[...truncated to fit context]',
     '[...truncated]',
     '[...page text truncated]',
+    '[...page content truncated]',
     '[...tool data text truncated]',
     '[...research answer truncated]',
     '[...result truncated]',
@@ -6473,6 +6837,20 @@
         title: el.getAttribute ? el.getAttribute('title') : null,
         labelText,
       };
+      // What makes a password field a sign-in's, a new password's, or
+      // neither (the agent's sign-in password check, credential-fields.js
+      // isSignInPasswordField): how many visible password fields share its
+      // form (a new password and its confirmation), how many of the form's
+      // fields name an account, what the form's submit control says ("Create
+      // account"), and what its buttons say ("Sign in", "Next"). The shared
+      // heuristic file computes them (rich-text-toolbar-heuristic.js
+      // passwordFieldFacts), and the Chrome build's CDP selector probe
+      // (cdp-client.js) calls the same function.
+      if (fieldType === 'password') {
+        try {
+          Object.assign(meta, _richTextToolbarHeuristic()?.passwordFieldFacts?.(el) || {});
+        } catch {}
+      }
       const toolbarCandidate = _richTextToolbarCandidate(el, meta);
       if (toolbarCandidate) meta.toolbarCandidate = toolbarCandidate;
       return meta;
@@ -6987,7 +7365,11 @@
     const actionTarget = dispatch.actionTarget || null;
     if (!composer?.isConnected || !tool || !actionTarget?.isConnected) return '';
     const identityKey = _messageRecipientIdentityKey(identities);
-    if (!identityKey || identityKey === '[]') return '';
+    // A binding without a recipient exists only for a send the user approved
+    // on WebBrain's card although the page names none (allowUnidentified).
+    // Its dispatch is still held to the composer, the draft and no recipient
+    // appearing in the meantime.
+    if (!identityKey || (identityKey === '[]' && dispatch.allowUnidentified !== true)) return '';
     const entropy = new Uint32Array(3);
     globalThis.crypto.getRandomValues(entropy);
     const token = `wbmr_${Date.now().toString(36)}_${Array.from(entropy, value => value.toString(36)).join('_')}`;
@@ -7015,6 +7397,7 @@
             messageIds: Object.freeze([...dispatch.nativeChatMessageBaseline.messageIds]) }) : null,
       ...(Array.isArray(dispatch.existingMessageIds) ? { existingMessageIds: [...dispatch.existingMessageIds] } : {}),
       twitterEmptyConversationBaseline: dispatch.twitterEmptyConversationBaseline === true,
+      requireSocialDm: dispatch.requireSocialDm === true,
       gmailComposeFlow: dispatch.gmailComposeFlow === true,
       composerSubject: String(dispatch.composerSubject || ''),
       composerSubjectAvailable: dispatch.composerSubjectAvailable === true,
@@ -7167,7 +7550,7 @@
     if (expected?.timer) clearTimeout(expected.timer);
     const validated = _validateMessageRecipientDispatchBinding(expected, params, actualTarget);
     if (validated.success === true && window.__wb_get_native_chat_context?.(expected?.composer)?.service === 'whatsapp'
-        && window.__wb_prepare_native_chat_send?.(expected.composer, expected.messageBody) !== true) {
+        && window.__wb_prepare_native_chat_send?.(expected.composer, expected.messageBody, expected.nativeChatBaseline, expected.actionTarget) !== true) {
       const nativeChatReadRepair = window.__wb_native_chat_read_repair?.(expected.composer);
       return { success: false, noDispatch: true, dispatched: false, messageRecipientGuard: true,
         reasonCode: 'native_chat_baseline_unavailable',
@@ -7213,6 +7596,7 @@
       bindDispatch: false,
       expectedDispatchTarget: expected.actionTarget,
       expectedComposer: expected.composer,
+      requireSocialDm: expected.requireSocialDm,
       adapterName: expected.adapterName,
       expectedRecipients: expected.expectedRecipients,
       supportsRecipientSets: expected.supportsRecipientSets,
@@ -7450,11 +7834,10 @@
       },
     };
     if (tag === 'SELECT') {
-      const needle = String(params.text || '').trim();
-      const options = Array.from(el.options || []);
-      const match = options.find(option => option.value === needle)
-        || options.find(option => String(option.text || '').trim() === needle)
-        || options.find(option => String(option.text || '').trim().toLowerCase().includes(needle.toLowerCase()));
+      // The agent chooses it through typeText (one selection in the page),
+      // which matches the same way; a label that names no single option is
+      // refused here, before anything is sent.
+      const { option: match, ...unmatched } = _matchSelectOption(el, params.text);
       if (!match) {
         if (record.timer) clearTimeout(record.timer);
         _dispatchBindings.delete(token);
@@ -7462,7 +7845,8 @@
           success: false,
           dispatched: false,
           noDispatch: true,
-          error: `No option matching "${needle}". Available: ${options.map(option => String(option.text || '').trim()).join(', ')}`,
+          ...(unmatched.ambiguous ? { ambiguous: true, candidates: unmatched.candidates } : {}),
+          error: unmatched.error,
         };
       }
       response.selectInfo = {
@@ -7496,24 +7880,18 @@
     // value was actually compared, so a compared exact mismatch is known.
     let reader = 'exact';
     let compared = true;
-    if (tag === 'SELECT') {
-      const option = el.options?.[el.selectedIndex];
-      verified = String(el.value || '') === String(params.targetValue || '')
-        || String(option?.text || '').trim() === String(params.targetText || '');
+    const expected = String(params.text || '');
+    const value = String(el.isContentEditable ? (el.textContent || '') : (el.value || ''));
+    if (el.isContentEditable) reader = 'rendered';
+    else if (!['INPUT', 'TEXTAREA'].includes(tag)) reader = 'unknown';
+    if (params.clear === true) {
+      verified = value === expected;
     } else {
-      const expected = String(params.text || '');
-      const value = String(el.isContentEditable ? (el.textContent || '') : (el.value || ''));
-      if (el.isContentEditable) reader = 'rendered';
-      else if (!['INPUT', 'TEXTAREA'].includes(tag)) reader = 'unknown';
-      if (params.clear === true) {
-        verified = value === expected;
-      } else {
-        const beforeSignature = String(params.beforeSignature || '');
-        // The insertion proof gives up above its size cap without comparing.
-        compared = /^\d+:/.test(beforeSignature) && !!expected
-          && value.length <= RICH_TEXT_TOOLBAR_PROOF_MAX_CHARS;
-        verified = _richTextToolbarExactInsertion(null, value, expected, beforeSignature);
-      }
+      const beforeSignature = String(params.beforeSignature || '');
+      // The insertion proof gives up above its size cap without comparing.
+      compared = /^\d+:/.test(beforeSignature) && !!expected
+        && value.length <= RICH_TEXT_TOOLBAR_PROOF_MAX_CHARS;
+      verified = _richTextToolbarExactInsertion(null, value, expected, beforeSignature);
     }
     const rect = el.getBoundingClientRect();
     return {
@@ -8881,6 +9259,21 @@
               : 'Native WhatsApp contact identity needs a fresh guarded header click, its contact drawer phone, and closing that same drawer. No message or editor write was authorized.' };
         }
       }
+      // The same holds with no chat open (WhatsApp just loaded, or another
+      // view replaced the chat): opening one from the list sends nothing, and
+      // there is no contact to check yet. Left to the generic check, every
+      // row waited on a model to read its caption (name, time and last
+      // message, so new for each row); with that model slow or unavailable
+      // every row stayed blocked and the agent could not reach the chat it
+      // was asked to message. The opened chat's contact is checked as above.
+      if (!nativeWhatsappComposer && location.hostname === 'web.whatsapp.com' && !observationOnly
+          && ['click', 'click_ax'].includes(tool) && targetResolved && nativeWhatsappChatListRow(target)) {
+        if (params.bindDispatch === true && params.namedRecipientSelection === true) {
+          window.__wb_native_whatsapp_follow_selection?.();
+        }
+        return { success: true, messageSend: false, conclusive: true, conversationSelection: true,
+          identityCandidates: [] };
+      }
       const layoutComposer = layoutCandidate
         && (gmailScopedComposer || nativeLayoutContext?.service === 'telegram' || layoutInComposeDialog
           || !viewportHeight
@@ -9397,6 +9790,8 @@
       };
       const addStrongIdentity = (el) => {
         if (!visible(el) || editable(el) || el.closest?.('input,textarea,[contenteditable="true"]')) return;
+        if (params.requireSocialDm && !twitterConversation
+            && el.closest('[data-testid="convoScreen"]') !== composer.closest('[data-testid="convoScreen"]')) return;
         if (!inConversationHeaderBand(el) || independentScrollableRegion(el, composer)) return;
         const text = compact(
           el.getAttribute?.('aria-label')
@@ -9433,7 +9828,8 @@
       if (nativeLayoutContext?.service === 'whatsapp') {
         const context = nativeLayoutContext;
         const footer = composer.closest('footer');
-        const contextNodes = [context.carrier, context.header, context.root, context.transcript, context.selectedRow, context.selected, context.rowTitle, footer, composer];
+        const contextNodes = [context.carrier, context.header, context.root, context.transcript, context.title, footer, composer];
+        if (context.selected) contextNodes.push(context.selectedRow, context.selected, context.rowTitle);
         if (composer !== layoutCandidate || !footer || contextNodes.some(node => !node?.isConnected)) {
           return { success: true, messageSend: observationOnly ? false : null, conclusive: false,
             composerAvailable: true, identityCandidates: [], reasonCode: 'native_whatsapp_contact_binding_required' };
@@ -9442,20 +9838,11 @@
           footer, composer, labelledByNodes: [], contextNodes, aliases: [context.id, context.name],
           signature: JSON.stringify([context.id, context.name, location.href,
             contextNodes.map(node => ['data-testid','aria-selected','aria-label','hidden','inert','aria-hidden'].map(attribute => node.getAttribute(attribute)))]) };
-        const nativeRows = Array.from(context.transcript.querySelectorAll('[role="row"] [data-id][data-testid^="conv-msg-"]'));
-        const nativeIds = nativeRows.map(node => node.getAttribute('data-id'));
-        // An own message counts as settled once a model reads its status, in
-        // any language, as delivered or read; an unread status is not.
-        const pendingNative = nativeRows.some(node => node.querySelector('[data-icon="tail-out"]')
-          && !Array.from(node.querySelectorAll('[data-testid="msg-meta"] [aria-label]'))
-            .some(status => _pageReading('message_status', status.getAttribute('aria-label')) === 'delivered'));
-        nativeChatMessageBaseline = { schema: 'webbrain-native-opaque-baseline/1', threadKey: 'dom:' + context.id,
-          documentEpoch: context.documentEpoch, timeOrigin: context.timeOrigin, url: context.url,
-          tailId: context.id + ':' + nativeIds.at(-1),
-          messageIds: nativeIds.map(id => context.id + ':' + id),
-          complete: context.atLatest && nativeRows.length > 0 && nativeRows.length <= 200
-            && nativeIds.every((id, index) => id && nativeRows[index].getAttribute('data-testid') === 'conv-msg-' + id)
-            && new Set(nativeIds).size === nativeIds.length && !pendingNative };
+        nativeChatMessageBaseline = window.__wb_get_native_whatsapp_message_baseline?.(context);
+        if (!nativeChatMessageBaseline) {
+          return { success: true, conclusive: false, messageSend: null, composerAvailable: true, identityCandidates: [],
+            reasonCode: 'native_chat_baseline_unavailable', error: 'The WhatsApp conversation reader is unavailable. Reload the tab before sending.' };
+        }
         strongIdentities.push(context.id);
         strongRecipients.push({ identity: context.id, role: 'to' });
         observedRecipientCandidates.push({ identity: context.id, role: 'to', aliases: [context.id, context.name] });
@@ -9762,11 +10149,17 @@
                 strongIdentities.push(name);
                 // The composer's own label may name the destination's phone
                 // number, in any language; a single number there is an alias.
-                const numbers = String(composer.getAttribute('aria-label') || '').match(/\+?\d[\d ()-]{5,30}\d/g) || [];
-                const phone = numbers.length === 1 ? numbers[0].trim() : '';
-                const phoneDigits = phone.replace(/\D/g, '').length;
-                conversationRecipientEvidence.aliases = phone && phoneDigits >= 7 && phoneDigits <= 15
-                  ? [name, phone] : [name];
+                const label = composer.getAttribute('aria-label') || '';
+                if (location.origin === 'https://web.whatsapp.com') {
+                  const phone = globalThis.__wbWhatsappPhone?.fromComposerLabel(label);
+                  conversationRecipientEvidence.whatsappComposerPhone = phone;
+                  conversationRecipientEvidence.aliases = phone ? [name, phone] : [name];
+                } else {
+                  const numbers = label.match(/\+?\d[\d ()-]{5,30}\d/g) || [];
+                  const phone = numbers.length === 1 ? numbers[0].trim() : '';
+                  const phoneDigits = phone.replace(/\D/g, '').length;
+                  conversationRecipientEvidence.aliases = phone && phoneDigits >= 7 && phoneDigits <= 15 ? [name, phone] : [name];
+                }
                 break;
               }
             }
@@ -9943,14 +10336,57 @@
         params.expectedMessageBody,
         composer,
       );
+      // A nearby button alone does not distinguish a private send from a
+      // public post. Only issue a DM binding inside the app's own conversation,
+      // and repeat this proof when consuming the token just before dispatch.
+      if (params.requireSocialDm === true) {
+        const nativeDmAction = () => {
+          if (!messageSend || strongRecipients.length !== 1 || window !== window.top
+              || location.protocol !== 'https:' || !visible(composer)) return false;
+          const host = location.hostname.replace(/^www\./, '');
+          const xChat = (host === 'x.com' || host === 'twitter.com') && twitterConversation
+            && twitterBaselineComplete && composer.matches('textarea[data-testid="dm-composer-textarea"]');
+          // The chat-input- suffix is a React id. The URL, conversation
+          // pane and recipient identify the chat across the two probes.
+          const bskyChat = host === 'bsky.app' && /^\/messages\/[a-z0-9_-]+\/?$/i.test(location.pathname)
+            && composer.closest('[id^="chat-input-"]')?.closest('[data-testid="convoScreen"]');
+          if (bskyChat && composerCandidates.some(other => other !== composer
+              && other.closest('[data-testid="convoScreen"]'))) return false;
+          if ((!xChat && !bskyChat) || composer.closest('form,dialog,[role="dialog"],[role="alertdialog"],[role="log"],article,[inert]')) return false;
+          if (tool === 'press_keys') return args.key === 'Enter' && Number(args.repeat ?? 1) === 1
+            && dispatchTarget === composer && document.activeElement === composer;
+          if (tool !== 'click' && tool !== 'click_ax') return false;
+          const send = dispatchTarget?.closest('button,[role="button"]');
+          if (!visible(send) || send.disabled || send.getAttribute('aria-disabled') === 'true'
+              || send.closest('form,dialog,[role="dialog"],[role="alertdialog"],[role="log"],[role="feed"],article,[inert],[hidden],[contenteditable="true"]')
+              || send.matches('[form],[formaction],[onclick],[data-action],[command],[commandfor],[aria-haspopup]')
+              || send.querySelector('a,button,input,[role="button"],[onclick],[data-action]')
+              || (bskyChat && send.closest('[data-testid="convoScreen"]') !== bskyChat)) return false;
+          // The editor and Send must share a local container, not just a
+          // conversation screen or a position near the bottom of the page.
+          const owner = _messageRecipientUploadOwner(send, composer);
+          if (!owner || owner === bskyChat || send.closest('footer') !== composer.closest('footer')
+              || owner.querySelector('[role="log"],[role="feed"],[data-testid^="tweetTextarea_"],[data-testid="composerTextInput"]')
+              || composerCandidates.some(other => other !== composer && owner.contains(other))) return false;
+          const marker = send.getAttribute('data-testid');
+          if (marker) return xChat && /^(?:dmComposerSendButton|dm-composer-send-button)$/.test(marker);
+          const captions = [send.getAttribute('aria-label'), send.innerText, send.title].map(_pageReadingText).filter(Boolean);
+          return captions.length > 0 && captions.every(value => _messageControlReading(value) === 'send');
+        };
+        if (!nativeDmAction()) return { success: false, conclusive: false, messageSend: null,
+          reasonCode: 'private_message_unverified', identityCandidates: [] };
+      }
       const messageRecipientDispatchToken = params.bindDispatch === true
         && messageSend === true
         && (tool === 'upload_file' || !!messageBody)
         && (!twitterConversation || twitterBaselineComplete)
-        && (recipientSets
+        && ((recipientSets
           ? strongRecipients.length > 0
           : strongRecipients.length === 1)
+          || (params.allowUnidentifiedRecipient === true && strongRecipients.length === 0 && tool !== 'upload_file'))
         ? _rememberMessageRecipientDispatchBinding(composer, strongRecipients, {
+            requireSocialDm: params.requireSocialDm === true,
+            allowUnidentified: params.allowUnidentifiedRecipient === true && strongRecipients.length === 0,
             tool,
             args,
             actionTarget: dispatchTarget,
@@ -9984,6 +10420,9 @@
         composerAvailable: true,
         // The recipient-set mode this composer actually sends with.
         ...(recipientSets ? { recipientSets: true } : {}),
+        ...(location.origin === 'https://web.whatsapp.com' ? { whatsappOrigin: location.origin,
+          ...(nativeLayoutContext?.service === 'whatsapp' ? { whatsappPeer: nativeLayoutContext.id } : {}),
+          ...(conversationRecipientEvidence?.whatsappComposerPhone ? { whatsappComposerPhone: conversationRecipientEvidence.whatsappComposerPhone } : {}) } : {}),
         ...(nativeChatMessageBaseline ? { nativeChatMessageBaseline } : {}),
         ...(tool === 'upload_file' ? { messageAttachment: true } : {}),
         ...(composerRef ? { composerRef } : {}),
@@ -10008,7 +10447,8 @@
         strongRecipientCandidates: strongRecipients.slice(0, 16),
         observedRecipientCandidates: observedRecipientCandidates.slice(0, 16),
         ...(messageRecipientDispatchToken
-          ? { messageRecipientDispatchBinding: { token: messageRecipientDispatchToken } }
+          ? { messageRecipientDispatchBinding: { token: messageRecipientDispatchToken,
+            ...(params.requireSocialDm === true ? { socialDm: true } : {}) } }
           : {}),
       };
     } catch (error) {
@@ -10076,7 +10516,8 @@
 
     if (location.hostname === 'web.whatsapp.com'
         && ['observe_chat','probe_message_recipient_guard','click_ax'].includes(msg.action)) {
-      window.__wb_update_native_chat_owner?.(msg.params?._nativeChatOwner || '', msg.params?._nativeChatPendingRestore || null);
+      window.__wb_update_native_chat_owner?.(msg.params?._nativeChatOwner || '', msg.params?._nativeChatPendingRestore || null,
+        msg.params?._nativeWhatsappPhonePeer);
     }
     if (location.hostname === 'web.telegram.org' && /^\/k\/?$/.test(location.pathname)
         && ['observe_chat','probe_message_recipient_guard','click_ax'].includes(msg.action)) {
@@ -10085,6 +10526,7 @@
 
     const handlers = {
       'jev_validate_target': () => ({ success: !!jevBinding }),
+      'ask_read_barrier': () => askReadBarrier() || { kind: null },
       'get_page_info': () => getPageInfo(),
       'get_page_info_cdp': () => ({ ...getPageInfoFull(msg.params || {}), tableCount: document.querySelectorAll('table').length }),
       'get_interactive_elements': () => getInteractiveElements(),
@@ -10093,7 +10535,7 @@
       'click': () => clickElement(msg.params || {}, actionDeadlineExpired),
       'vision_input': () => visionInput(msg.params || {}, actionDeadlineExpired),
       'consume_file_picker_guard': () => consumeFilePickerGuard(msg.params?.guardId),
-      'type': () => typeText(msg.params || {}, actionDeadlineExpired),
+      'type': () => typeText(msg.params || {}, actionDeadlineExpired, msg.enforceActionGuards !== false),
       'probe_rich_text_toolbar_retry_target': () => _probeRichTextToolbarRetryTarget(msg.params || {}),
       'release_dispatch_binding': () => _releaseDispatchBinding(msg.params || {}),
       'consume_focused_dispatch_binding': () => _consumeFocusedDispatchBinding(msg.params || {}),
@@ -10937,11 +11379,12 @@
           );
           // Before the setter and the trusted contenteditable handoff, as in
           // set_field: a cleared field must not get only a preview of itself.
-          const truncatedPreview = clear ? _truncatedPreviewReplacementFailure(el, text) : null;
+          const truncatedPreview = clear && msg.enforceActionGuards !== false ? _truncatedPreviewReplacementFailure(el, text) : null;
           if (truncatedPreview) return { ...truncatedPreview, ref_id, rect: typeRect, fieldMeta };
           let previous = '';
           let method = '';
           let selectExpected = null;
+          let selectExpectedLabel = null;
           if (el.isContentEditable) {
             previous = _editableTextValue(el);
             if (!isModelManagedEditor(el) || (isDraftJsEditor(el) && /[\r\n]/.test(text))) {
@@ -10978,29 +11421,38 @@
               }
             }
             if (el.tagName === 'SELECT') {
-              // Native <select>: match the requested text against options by
-              // value, then by visible text (exact, then substring). A select's
-              // value can't be set through the INPUT prototype setter used below
-              // (Web IDL brand-check throws "Illegal invocation"), so handle it
-              // here with the HTMLSelectElement setter — mirrors _typeTextInner.
-              const needle = (text || '').trim();
-              const byValue = Array.from(el.options).find((o) => o.value === needle);
-              const byText = Array.from(el.options).find((o) => o.text.trim() === needle)
-                || Array.from(el.options).find((o) => o.text.trim().toLowerCase().includes(needle.toLowerCase()));
-              const match = byValue || byText;
+              // Native <select>: the option the text names (_matchSelectOption:
+              // exact label, exact value, then one label that matches; more
+              // than one candidate selects nothing). A select's value can't
+              // be set through the INPUT prototype setter used below (Web IDL
+              // brand-check throws "Illegal invocation"), so handle it here
+              // with the HTMLSelectElement setter.
+              const { option: match, ...unmatched } = _matchSelectOption(el, text);
               if (!match) {
-                return failure(`No <option> matching "${text}" in select ref_id ${ref_id}.`);
+                return failure(`${unmatched.error} (select ref_id ${ref_id})`,
+                  unmatched.ambiguous ? { ambiguous: true, candidates: unmatched.candidates } : {});
+              }
+              // A person who picks the option already shown changes nothing
+              // and fires no input or change (as in typeText).
+              if (el.selectedIndex === match.index) {
+                return { success: true, verified: true, dispatched: false, noDispatch: true, noop: true,
+                  method: 'type_ax_select', ref_id, rect: typeRect, value: el.value,
+                  selectedText: String(match.textContent || '').replace(/\s+/g, ' ').trim(), fieldMeta, fallbackAttempted: false };
               }
               if (actionDeadlineExpired()) return deadlineFailure();
               window.__wbPageMonitor?.beforeLocalDispatch();
               dispatched = true;
               const selSetter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')?.set;
               if (selSetter) selSetter.call(el, match.value); else el.value = match.value;
+              // The value setter picks the first option with that value;
+              // among options that share it, choose the one the text named.
+              if (el.selectedIndex !== match.index) el.selectedIndex = match.index;
               if (actionDeadlineExpired()) return deadlineFailure();
               el.dispatchEvent(new Event('input', { bubbles: true }));
               if (actionDeadlineExpired()) return deadlineFailure();
               el.dispatchEvent(new Event('change', { bubbles: true }));
               selectExpected = match.value;
+              selectExpectedLabel = String(match.text || '').trim();
               method = 'type_ax_select';
             } else {
               if (actionDeadlineExpired()) return deadlineFailure();
@@ -11050,8 +11502,11 @@
               unverified: { reason: 'readback_unavailable', reader: 'none' }, readbackExact: false },
           );
           const actual = el.isContentEditable ? _editableTextValue(el) : (el.value || '');
+          // A select shows the named option only when both its value and its
+          // label match: options can share a value.
+          const shownOption = selectExpected !== null ? el.options[el.selectedIndex] : null;
           const verified = selectExpected !== null
-            ? actual === selectExpected
+            ? actual === selectExpected && !!shownOption && String(shownOption.text || '').trim() === selectExpectedLabel
             : _setFieldValueMatches(actual, previous, text, !!clear, el.isContentEditable, (readProseMirrorText(el) !== null || readCodeMirrorText(el) !== null || readDraftJsText(el) !== null || readEmptyCaretText(el) !== null));
           const fallbackAttempted = false;
           if (!verified) {
@@ -11067,6 +11522,7 @@
                 rect: typeRect,
                 verified: false,
                 actual: actual.slice(0, 200),
+                ...(selectExpected !== null ? { selectedText: String(shownOption?.text || '').trim().slice(0, 200) } : {}),
                 fieldMeta,
                 fallbackAttempted,
                 ...(selectExpected === null ? { _expectedValue: (clear ? '' : previous) + text } : {}),
@@ -11199,7 +11655,7 @@
           // Before the setter and before the trusted contenteditable handoff:
           // a replacement that only repeats a shortened preview of this
           // field's value would erase the rest. Draft recovery writes nothing.
-          const truncatedPreview = clear && !recoveringDraft
+          const truncatedPreview = clear && !recoveringDraft && msg.enforceActionGuards !== false
             ? _truncatedPreviewReplacementFailure(el, text) : null;
           if (truncatedPreview) return { ...truncatedPreview, ref_id, rect, fieldMeta };
           let prevValue = '';
@@ -11518,7 +11974,34 @@
           let focusedBefore = document.activeElement;
           while (focusedBefore?.shadowRoot?.activeElement) focusedBefore = focusedBefore.shadowRoot.activeElement;
           focusedBefore = focusedBefore === el;
+          const fieldCentre = () => {
+            const rect = el.getBoundingClientRect();
+            // Whether a press at the field's centre reaches the field or its
+            // plain contents (pressable), and whether what is there instead is
+            // outside the field (centreCovered), as the formatting bubble X
+            // draws where its editor was clicked, rather than a control inside it.
+            const centreX = rect.left + rect.width / 2, centreY = rect.top + rect.height / 2;
+            let centreHit = document.elementFromPoint(centreX, centreY);
+            for (let depth = 0; depth < 24 && centreHit?.shadowRoot; depth++) {
+              const inner = centreHit.shadowRoot.elementFromPoint?.(centreX, centreY);
+              if (!inner || inner === centreHit) break;
+              centreHit = inner;
+            }
+            let pressable = false, insideField = false, crossedActivator = false;
+            for (let node = centreHit, depth = 0; node && depth < 256; node = node.parentElement || node.getRootNode?.().host, depth++) {
+              if (node === el) { insideField = true; pressable = !crossedActivator; break; }
+              if (node.matches?.('button,a[href],input,textarea,select,summary,[onclick],[tabindex],[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"]')) crossedActivator = true;
+            }
+            return { rect, pressable, insideField };
+          };
           _withTypingPreparation('scroll', el, () => { try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch {} });
+          // Preparation must not give an obscured editor the focus that
+          // would make a later attempt eligible for keyboard-only input.
+          if (msg.params.checkPressTarget && el.isContentEditable && !focusedBefore && !fieldCentre().pressable) {
+            return { success: false, dispatched: false, noDispatch: true,
+              preparationVeto: { predicate: 'target_hit_changed' },
+              error: 'The editor does not have focus and a press would miss it. Re-observe before typing.' };
+          }
           _withTypingPreparation('focus', el, () => { try { el.focus({ preventScroll: true }); } catch {} });
           window.__wbPageMonitor?.beforeLocalDispatch({ preparation: true, kind: 'focus', target: el });
           if (el.isContentEditable) {
@@ -11541,23 +12024,7 @@
           const isCombobox = role === 'combobox'
             || (!el.isContentEditable && (!!(el.getAttribute && el.getAttribute('aria-autocomplete'))
               || (el.getAttribute && el.getAttribute('aria-expanded') === 'true')));
-          const rect = el.getBoundingClientRect();
-          // Whether a press at the field's centre reaches the field or its
-          // plain contents (pressable), and whether what is there instead is
-          // outside the field (centreCovered), as the formatting bubble X
-          // draws where its editor was clicked, rather than a control inside it.
-          const centreX = rect.left + rect.width / 2, centreY = rect.top + rect.height / 2;
-          let centreHit = document.elementFromPoint(centreX, centreY);
-          for (let depth = 0; depth < 24 && centreHit?.shadowRoot; depth++) {
-            const inner = centreHit.shadowRoot.elementFromPoint?.(centreX, centreY);
-            if (!inner || inner === centreHit) break;
-            centreHit = inner;
-          }
-          let pressable = false, insideField = false, crossedActivator = false;
-          for (let node = centreHit, depth = 0; node && depth < 256; node = node.parentElement || node.getRootNode?.().host, depth++) {
-            if (node === el) { insideField = true; pressable = !crossedActivator; break; }
-            if (node.matches?.('button,a[href],input,textarea,select,summary,[onclick],[tabindex],[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"]')) crossedActivator = true;
-          }
+          const { rect, pressable, insideField } = fieldCentre();
           return {
             success: true,
             ref_id,

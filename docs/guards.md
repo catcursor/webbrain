@@ -6,14 +6,64 @@ call, a write, a submit or a completion. Every guard is registered in
 the action is wrong (`onDecided`) and when it cannot tell (`onCannotDecide`):
 `block`, `ask` or `advise`. The file is shared verbatim by both builds.
 
-## The policy
+## Enforce action guards
+
+Settings → Advanced → **Enforce action guards** is on by default in Chrome and Firefox. Each run reads the switch when it starts. Switching it off gives the model control over browser actions such as sending, retrying, deleting and publishing. Settings → General → Agent supervision → **Unsupervised** turns it off with Fast's other settings; choosing Thorough, Balanced or Fast turns it back on. A Send click, Enter or `chat_send` can then reach the visible chat without WebBrain checking the recipient or blocking a possible duplicate. Only an observed delivery receipt confirms delivery.
+
+**Lean mode** independently controls how much of its work the model verifies itself. **Strict checks** controls how quality checks handle uncertainty while enforcement is on. Site permissions, explicit submit confirmation, browser access restrictions, Stop and run budgets apply with either setting. Scheduled jobs still reconcile an interrupted action before automatic replay, and managed bots still use the remote service’s action reservations.
+
+The trace records the starting preference as `enforce_action_guards` and a side-panel decision as `action_guard_choice`. The guarded WhatsApp flow accepts a full international number starting with `+` or `00` and asks for the country code when given only a local number.
+
+When a pre-dispatch action guard first blocks a step in an interactive
+side-panel run, WebBrain pauses at that step. **Turn off guards and
+continue this run** disables action guards, including recipient, deletion
+and publication checks, for the rest of that run. WebBrain keeps completed
+work, skips the queued actions from before the pause and asks the model to
+continue from the blocked step on the current page. The button itself never
+replays a click or send. **Keep guards on** continues with the usual checks.
+
+The decision applies only to the active request on that tab. Stop, a task
+correction or clearing the conversation dismisses the pending choice.
+Reopening the panel can restore a pending choice while the run is live.
+Saved messages cannot grant this approval. The next run reads the saved
+preference again. **Review action guards** opens Settings → Advanced at
+**Enforce action guards** for changes to future runs.
+
+Site permissions, explicit user refusals and errors returned by a page do
+not offer this shortcut. Scheduled and cloud runs never wait for this choice.
+
+### Profile actions and private messages
+
+On X and Bluesky the submit probe recognizes the apps' Follow and Unfollow
+buttons alongside Like and Bookmark. They change account state and retain
+the checks for consequential actions. Profile menus and buttons that open a
+conversation are preparatory. A button caption alone cannot establish any
+of these exceptions. Reposts, public posts and shared confirmation buttons
+retain their existing checks.
+
+For a planned private message to a named recipient, WebBrain can defer
+classification of a single Send click or Enter press until it checks the
+recipient. This applies to X chat conversations and Bluesky conversation
+pages. The content script must identify a native private editor, its own
+Send control or focused Enter, the recipient, and the draft. It repeats the
+check before dispatch. A different conversation, a nearby unrelated Send
+button or a control that changed into a public Post button cannot use that
+approval. A delivery receipt is still needed to confirm success.
+
+## The policy with enforcement on
 
 - **Only the hard list refuses.** Five classes may refuse an action outright:
   the wrong recipient (`recipient`), deleting data (`deletion`), spending
   money (`money`), credentials (`credentials`), and publishing or sending
   something the user did not ask for (`unrequested_publication`). When a hard
   guard cannot decide, it asks the user on WebBrain's own card where one
-  exists (`ask`), and refuses otherwise.
+  exists (`ask`), and refuses otherwise. A hard guard asks even when it knows
+  only where the owner chose a card over a refusal (`test/guard-policy.mjs`
+  lists them): `credential-not-provided` asks before typing a sign-in
+  password the user never gave, because the places it reads are not all the
+  places a user can give one (a test form's documented login, a password kept
+  where WebBrain does not look). A wrong refusal then costs one click instead
+  of a stuck run, and a guessed password is still never typed unasked.
 - **Everything else advises.** Verification, exact readback, evidence and
   completion checks are `quality` guards. They tell the model about the
   problem instead of stopping it:
@@ -103,7 +153,10 @@ The answer covers one tool call and the displayed action. Changed content,
 account, target, document or user instructions require a new answer. Stop
 and Don't cancel it. These cards also work with Strict checks and never
 approve themselves through a timeout or unattended run. A visible, identified
-control is required so WebBrain can bind the answer to the action it sends.
+control is required so WebBrain can bind the answer to the action it sends:
+a ref or selector click, or a vision click (`click_at`), which is bound to the
+control the submit probe read at its point and read again right before the
+click is sent.
 An override authorizes an attempt; the normal dispatch receipt and result
 verification still determine whether it succeeded. Each approved attempt
 remains part of the completion requirements, and verification checks the
@@ -158,12 +211,123 @@ missing relationship evidence count as verified publication.
 | `steer-prior-submission-target-unresolved` | After a correction, a submit-capable control the probe could not identify | Nothing (check the page) |
 | `clickax-task-click-lock` (hard, Chrome) | An earlier trusted click on the same target may have landed and was never verified | Nothing (check the page) |
 | `social-publication-authorization-guard` (hard) | A publication's authorization, contract, preflight or audit refuses an identified draft | Account, reply/quote target, draft and attachments |
-| `steer-post-correction-commit-guard` (hard) | A form submission after a correction cannot pass the resource authorization checks | Destination and public field values |
+| `steer-post-correction-commit-guard` (hard) | A form submission after a correction cannot pass the resource authorization checks, or its resource cannot be resolved | Destination and public field values |
+| `credential-not-provided` (hard, asks when it knows) | Text the model chose for a sign-in password field is not a password the user gave | The text masked (its first character and a dot for each other one; only dots under four characters), or nothing with strict secret handling |
+| `click-duplicate-submit` (hard) | A text click repeats a commit or publish caption clicked on the same URL within 45 seconds | The control's caption |
+| `deletion-guard-refusal` (hard) | A Delete or Remove control sits outside one identifiable record (toolbar, bulk, selection) | Nothing (check the page); the buttons are Delete / Don't delete |
+| `deletion-guard-refusal` (hard, on the deletion card) | After a correction, an identified item that an earlier attempt may already have deleted | The item, as on any deletion card |
+| `steer-prior-submission-unreconciled` (hard) | After a correction, a write WebBrain sends itself: an API mutation or `chrome_web_store_publish` | The request: method and address, and the body it sends (for a `fetch_url` replay with no body of its own, the captured body) unless strict secret handling is on; a replay `fetch_url` would refuse gets no card |
+| `recipient-guard-refusal` (hard) | A text send whose recipient the page does not name, with a readable draft | The draft |
+
+### Hard-class asks for dead ends
+
+The last five rows, and the vision click, exist because a refusal there ended
+the run where the user could have settled it by looking at the page. Each of
+these cards is hard: it never times out, never goes ahead on its own, and an
+unattended run or a caller without a card channel is refused at once. One
+answer covers one tool call.
+
+- **Vision clicks.** The publication and submission override card is offered
+  for a vision click as it is for a ref or selector click. A different control
+  at the point when the click is sent is refused
+  (`resource_changed_before_dispatch`), and the next attempt asks again.
+- **A form commit whose resource cannot be resolved** (`resource_unresolved`
+  after a correction) gets the override card. Typing "override that guard!"
+  already covered this case; the card was not offered.
+- **A repeated commit or publish click.** The first click may or may not have
+  taken effect, and WebBrain cannot tell. "Go ahead" lets that one click
+  through and records it again, so a third click asks again. The click
+  handler keeps its own check for callers without a card. No model argument
+  lets a repeat through: the `_allowResubmit` argument the refusal used to
+  name was never accepted by the click schema.
+- **A Delete or Remove control outside one record.** The control is
+  identified, its items are not, so the card names no item and says to check
+  the page. The answer covers one click on that control in that document. The
+  site's own confirmation dialog is asked about separately when its button is
+  not bound to a record either.
+- **An item an earlier attempt may already have deleted.** It is identified,
+  so it goes to the deletion card with its own reason. The answer holds for
+  that item for the rest of the task, like any answer on that card.
+- **A write WebBrain sends itself after a correction.** No page read can show
+  whether an API request repeats the earlier submission, so it used to be
+  refused for the rest of the task. One answer covers one call with exactly
+  those arguments; each further write asks again.
+- **A message whose recipient the page does not name**
+  (`recipient_identity_unavailable`). The user can see who the conversation
+  is with. "Go ahead" covers that one send: the page binds it to the composer
+  and the draft the user saw, and a recipient that becomes readable before
+  dispatch stops it. It is asked only for a text send from the tool batch.
+  `chat_send`, uploads, an unreadable draft, and sends through a script, frame
+  click or drag still refuse.
+
+### The sign-in password card
+
+`credential-not-provided` pauses a model's `set_field`, `type_ax`,
+`type_text` or `iframe_type` before anything is typed and asks "Type this
+into a sign-in password field on {host}?", saying the text is not a password
+the user gave in this conversation, their profile or their saved notes.
+{host} is the field's own site: the tab's for the top frame, a subframe's
+own for a field in a frame (`_credentialTargetHost`), so a sign-in iframe
+from another origin is named by its host, and an answer kept for the page
+does not cover it. A frame at `about:blank` or `about:srcdoc` has the site of
+the frame above it, and the top frame's comes from the tab's address by the
+same rule. Without a frame from the preflight, the guard asks each frame for
+the field on its own, and the frame that holds it names the site. A write
+the dispatch sends to another field than the one the preflight resolved
+(Chrome's focused `type_text` whose field lost focus types into the field
+focused now, and a `type_text` selector the preflight did not pin types into
+its current match) is checked again against that field before it types, and
+a `type_text` with no selector against the field it types into (in Firefox
+the field the last click focused, when focus has since gone to the page or to
+that field's own component). A field
+whose site cannot be read (a `data:` frame, a frame that is gone, a top page
+at `about:blank` or `data:`, a selector that names a sign-in field in two
+frames) is refused without a card. The
+buttons are **Type it** (`once`) and **Don't type it** (`deny`), numbered like
+the other cards. Like the submit confirmation card, which shows a password
+field's value as `[password redacted]`, it never shows the text in full. A
+Cloud run's update log, which replaces typed text with `[redacted typed
+text]`, still holds the masked preview of a card it relays.
+
+- **Type it.** The call runs again through the same typing-target preflight,
+  outside the action deadline the card waited beside, and types only while
+  its target is still the field and site the card named (the field's tag,
+  name, id, autocomplete and labels, and its frame). A changed target types
+  nothing (`credential_field_changed`, retryable). The text then counts as
+  given on that site for the rest of the run, so the same text there does not
+  ask again; other text, another site (another frame's included) or a new
+  run asks again. The result carries a note that the user approved it on
+  the card.
+- **Don't type it.** Nothing is typed, and the result is the refusal the
+  model already knew (`credential_not_provided`, `noDispatch`,
+  `retryable: false`), saying the user declined: ask for the credentials or
+  end the run as partial. The same text on that site in the same run is
+  refused without another card. The card has no countdown; a timeout answer
+  posted for it anyway counts as Don't type it.
+- **Stop or a correction** cancels the card like any other card.
+- **Who can answer.** The card never times out. The side panel shows it, and
+  a scheduled run persists it so a reopened panel restores it. Cloud runs
+  report it as `needs_user_input` with `promptKind`
+  `unverifiedStepConfirmation`, and the MCP server relays it with
+  `allowed_answers: once, deny` and the masked text in `structured_prompt`;
+  the caller answers with `cloud_respond` / `webbrain_respond`, or cancels the
+  run. An unattended scheduled run, or a caller without a card channel,
+  cannot ask, so it refuses at once and does not wait.
+- **Strict checks and lean mode** keep the card: the guard is hard-class.
+  Saved workflow replays are not checked, and page text is never a source.
 
 Code: `_promptUnverifiedStepConfirmation` and `_resolveUnverifiedStepConfirmation`
 in `agent.js`, `agent/unverified-step.js` (shared by the agent, scheduler
 persistence and restored cards), and the `unverifiedStepConfirmation` branch
-of `renderClarifyCard` in `ui/sidepanel.js`. Tests: `test/guard-ask-cards.mjs`.
+of `renderClarifyCard` in `ui/sidepanel.js`. The asks for dead ends:
+`_publicationGuardOverrideRequest`, `_duplicateSubmitClickAsk`,
+`_unboundDeletionAsk`, `_priorSubmissionWriteAsk` and
+`_unreadableRecipientStepKey` in `agent.js`. The sign-in password card:
+`_unprovidedCredentialBlock`, `_approvedCredentialTargetBlock`,
+`_retargetedCredentialBlock` and `_resolveCredentialConfirmation` in
+`agent.js`, called from the tool batch
+after the call's action pipeline returns. Tests: `test/guard-ask-cards.mjs`
+and `test/credential-not-provided.mjs`.
 
 ## What still refuses, and why
 
@@ -172,8 +336,14 @@ of `renderClarifyCard` in `ui/sidepanel.js`. Tests: `test/guard-ask-cards.mjs`.
 | `recipient` | `chat-send-recipient-guards`, `native-chat-receipt-not-durable`, `preparation-timeout-recipient-preflight`, `recipient-active-conversation-pin`, `recipient-dispatch-binding-revalidate`, `recipient-guard-refusal`, `recipient-mismatch-confirm-card`, `schedule-resume-chat-state-not-durable`, `social-preflight-context-mismatch` | A message to the wrong person cannot be taken back. A resumed run without a durable receipt would send a delivered message again. |
 | `deletion` | `deletion-confirm-card`, `deletion-guard-refusal`, `preparation-timeout-submit-preflight`, `truncated-preview-replacement`, `unsaved-changes-data-loss` | Deleted data, including a field value replaced by its own shortened preview, is gone. |
 | `money` | `captcha-paid-solve-protection` | A paid solve spends the user's balance. |
-| `credentials` | `chat-user-input-required`, `otp-mailbox-scope`, `strict-secret-credential-handling` | One-time codes, passwords and payment details are the user's to enter. |
+| `credentials` | `chat-user-input-required`, `credential-not-provided`, `otp-mailbox-scope`, `strict-secret-credential-handling` | One-time codes, passwords and payment details are the user's to enter. A guessed sign-in can lock the account or count as an unauthorized attempt. `credential-not-provided` checks an existing account's password field: autocomplete `current-password`, a field naming the current password, and any lone password field (one not marked as a new or repeated password, a key or token, or a field of a form that creates an account; `new-password` does not mark a form's only password field as new when the form signs in, as forms that stop autofill that way do; a second password field of its form counts only beside a field naming the account or a "Log in" button, as a sign-in's PIN does), with or without sign-in evidence (a field naming the account, a "Sign in", "Next", "Verify" or "Confirm" button, a sign-in label), except one that names a network's key such as a Wi-Fi password (not a "Network password"); a field in a web component counts with the form around the component. It checks the text against what the user gave: their messages, attached files, clarify answers, the WebBrain profile, memory notes they wrote (not auto-captured ones), MemCode recall and passwords WebBrain set for an account it created on the same site (`docs/security-model.md`). Text from none of those is typed only after the user's "Type it" on WebBrain's card ("The sign-in password card" above). |
 | `unrequested_publication` | `bot-memory-reservation`, `click-duplicate-submit`, `clickax-task-click-lock`, `consequential-durability-checkpoint`, `github-conditional-commit-unbound`, `recipient-guard-unrequested-send`, `sched-reconciliation-required`, `social-api-publication-route`, `social-publication-audit`, `social-publication-authorization-guard`, `steer-post-correction-commit-guard`, `steer-prior-submission-unreconciled` | A post, commit, submit or send the user did not ask for, or a second copy of one that may already have gone out, is public or hard to undo. |
+
+A guard listed here still refuses in every case that "Hard-class asks for
+dead ends" above does not name: a decided case (a duplicate, a request that
+forbids the action), an action WebBrain cannot identify (a script, a key
+press, an unfinished probe), a storage failure, and any run where nobody can
+answer a card.
 
 After a correction, `steer-post-correction-commit-guard` and
 `steer-prior-submission-unreconciled` hold a post, commit or submit until

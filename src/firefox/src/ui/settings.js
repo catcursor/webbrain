@@ -7,18 +7,20 @@ import { D1_CONSENT_KEY, D1_CONSENT_VERSION, D1_MODEL_ID } from '../providers/d1
 import { d1LocalAssistReady } from '../agent/decision-availability.js';
 import { initD1Settings } from './d1-settings.js';
 /**
- * WebBrain Settings pages — settings.html (preferences, budgets, memory,
- * skills, CAPTCHA, Bridge, advanced), providers.html (the chat provider and
- * the assistive models) and permissions.html (site permissions).
+ * WebBrain Settings — settings.html: preferences, the chat provider and the
+ * assistive models, permissions and privacy, budgets, memory, skills, CAPTCHA,
+ * Bridge, Offline (Apocalypse Mode) and advanced settings, one section each.
+ * providers.html and permissions.html only forward old links here.
  *
- * One controller serves all three pages: each section below wires itself up
- * only when its markup is on the current page.
+ * Each section below wires itself up only when its markup is on the page.
  */
 
-import { t, translationsForKey } from './i18n.js';
+import { getLocale, t, translationsForKey } from './i18n.js';
+import { COMPANION_DICTATION_LANGUAGES, normalizeCompanionDictationLanguage } from './dictation-audio.js';
 import { escapeHtml } from './utils.js';
-import { MEDIA_PROVIDERS, mediaProvider, validateMediaConfig } from '../agent/media-config.js';
-import { RESEARCH_DATA_COLLECTION } from '../trace/research-consent.js';
+import { formatQuotaUsd } from './compass-quota.js';
+import { MEDIA_PROVIDERS, FAL_SELF_HOST_EXAMPLE, mediaProvider, validateMediaConfig, falVideoResolution } from '../agent/media-config.js';
+import { RESEARCH_DATA_COLLECTION, requestVisualDataConsent } from '../trace/research-consent.js';
 import { THEME_MODES, applyMode, loadMode, watch } from './theme.js';
 import { renderSkillMarkdown } from './skill-markdown.js';
 import { CAPABILITY_LABEL, PERMISSION_GATE_SESSION_OFF_KEY } from '../agent/permission-gate.js';
@@ -69,16 +71,21 @@ import {
   PROVIDER_SHORT_LABELS,
   sniffProviderIdFromBaseUrl,
 } from './provider-icons.js';
-import { ADDITIONAL_PROVIDER_UI } from '../providers/provider-catalog.js';
+import { ADDITIONAL_PROVIDER_DEFAULTS, ADDITIONAL_PROVIDER_UI, aigrowDefaultContextWindow, usesInceptionDirectEndpoint } from '../providers/provider-catalog.js';
+import { providerCategories } from '../providers/provider-categories.js';
 import { AUTO_VISION_PROVIDER_IDS, visionDetectionMatches } from '../providers/vision-capabilities.js';
 import { canonicalizeOllamaBaseUrl } from '../providers/context-windows.js';
+import { resolvePromptTier } from '../providers/prompt-tier.js';
 import {
   COMPANION_PREFERRED_MODEL_PATTERNS,
   WEBBRAIN_COMPANION_DOWNLOAD_BASE,
   WEBBRAIN_COMPANION_SITE_URL,
+  COMPANION_LEGACY_BONSAI_MODEL,
   selectPreferredCompanionModel,
 } from '../providers/companion-config.js';
 import { AUTO_GROUP_TABS_KEY } from '../tab-group-preference.js';
+import { isSafariWebExtension, safariResearchEnabled } from '../safari-ai-consent.js';
+import { configureSafariResearchCopy, installSafariConsentSettings } from './safari-ai-consent.js';
 
 const VISION_UI_PROVIDER_IDS = new Set(['ollama', ...AUTO_VISION_PROVIDER_IDS]);
 const EASY_CLI_PROXY_GUIDE_URL = 'https://webbrain.one/docs/easy-cli-proxy/';
@@ -101,12 +108,12 @@ const apocalypseModeStatus = document.getElementById('apocalypse-mode-status');
 const verboseToggle = document.getElementById('toggle-verbose');
 const composerDeliveryModeSelect = document.getElementById('select-composer-delivery-mode');
 const agentIndicatorStyleSelect = document.getElementById('select-agent-indicator-style');
-// Read by content/agent-visual-indicator.js; 'circuit' is the default.
-const AGENT_INDICATOR_STYLES = ['circuit', 'aurora', 'scan', 'gears', 'classic'];
+// Read by content/agent-visual-indicator.js; 'random' is the default.
+const AGENT_INDICATOR_STYLES = ['random', 'circuit', 'aurora', 'scan', 'gears', 'classic', 'off'];
+const inPageOverlayToggle = document.getElementById('toggle-in-page-overlay');
 const selectionShortcutToggle = document.getElementById('toggle-selection-shortcut');
 const autoGroupTabsToggle = document.getElementById('toggle-auto-group-tabs');
 const helpImproveToggle = document.getElementById('toggle-help-improve');
-const screenshotToggle = document.getElementById('toggle-screenshot-fallback');
 const maxStepsRange = document.getElementById('range-max-steps');
 const stepsValueLabel = document.getElementById('steps-value');
 const requestTimeoutRange = document.getElementById('range-request-timeout');
@@ -139,6 +146,7 @@ const completionFlashTabToggle = document.getElementById('toggle-completion-flas
 const tracingToggle = document.getElementById('toggle-tracing');
 const feedbackDiagnosticsToggle = document.getElementById('toggle-feedback-diagnostics');
 const strictSecretToggle = document.getElementById('toggle-strict-secret');
+const actionGuardsToggle = document.getElementById('toggle-enforce-action-guards');
 const strictGuardsToggle = document.getElementById('toggle-strict-guards');
 const leanModeSelect = document.getElementById('select-lean-mode');
 const visionModeSelect = document.getElementById('select-vision-mode');
@@ -189,6 +197,7 @@ const imageGenParametersInput = document.getElementById('image-gen-parameters');
 const imageGenApiKeyInput = document.getElementById('image-gen-api-key');
 const imageGenModelInput = document.getElementById('image-gen-model');
 const imageGenVideoModelInput = document.getElementById('image-gen-video-model');
+const imageGenVideoResolutionInput = document.getElementById('image-gen-video-resolution');
 const imageGenVideoParametersInput = document.getElementById('image-gen-video-parameters');
 const imageGenVideoWorkflowInput = document.getElementById('image-gen-video-workflow');
 const btnSaveImageGen = document.getElementById('btn-save-image-gen');
@@ -259,8 +268,9 @@ function activeProviderIsCompass() {
   const config = providersData?.[activeProviderId];
   return !!activeProviderId && (providerDefinitionId(activeProviderId) === 'webbrain_cloud' || config?.providerName === 'webbrain-cloud');
 }
-// The Strict Secret Mode switch is on settings.html and the decision card on
-// providers.html, so the card follows the stored setting, not the switch.
+// The Strict Secret Mode switch and the decision card are in different
+// sections, and Settings may be open in another tab, so the card follows the
+// stored setting, not the switch.
 let strictSecretModeOn = false;
 if (globalThis.browser?.storage?.onChanged) {
   browser.storage.onChanged.addListener((changes, area) => {
@@ -410,9 +420,9 @@ function setGeneralSearchHidden(item, hidden) {
   item.classList.toggle('general-search-hidden', hidden);
 }
 
-// The search box covers the tabs marked data-search (General, Budgets,
-// CAPTCHA and Advanced). With a query, those tabs show together and keep only
-// their matching rows; settings-tabs.js clears the query when a tab is picked.
+// The search box covers every section (each is marked data-search). With a
+// query, the sections show together and keep only their matching rows;
+// settings-tabs.js clears the query when a section is picked.
 const searchPanels = Array.from(document.querySelectorAll('.tab-panel[data-search]'));
 
 function filterGeneralSettings() {
@@ -424,6 +434,9 @@ function filterGeneralSettings() {
     const scope = panel.querySelector('[data-search-scope]') || panel;
     let panelMatches = 0;
     for (const item of Array.from(scope.children)) {
+      // Group headings are signposts, not settings: a search hides them (CSS)
+      // and never counts one as a match.
+      if (item.classList.contains('settings-group-heading')) continue;
       const matches = !query || (!item.hidden && searchTextForGeneralItem(item).includes(query));
       setGeneralSearchHidden(item, !!query && !matches);
       if (matches) panelMatches += 1;
@@ -561,7 +574,7 @@ function boundedMaxAgentSteps(value) {
 
 // Filter + collapse state for the providers panel. See chrome/settings.js
 // for the rationale.
-let providerFilter = 'all';     // 'all' | 'active' | 'local' | 'cloud' | 'router'
+let providerFilter = 'all';     // 'all' | 'active' | 'local' | 'cloud' | 'router' | 'private' | 'uncensored'
 let providerSearchQuery = '';
 const expandedProviders = new Set();
 let editingSkillId = null;
@@ -614,9 +627,15 @@ async function init() {
   // UI, so purge any stale credentials left over from that flow.
   browser.storage.local.remove(['authToken', 'authEmail', 'authDefaultModel']).catch(() => {});
 
+  // The side panel's "Manage site permissions" opens Permissions & privacy
+  // directly, so that section loads now rather than after the model, memory
+  // and skills sections below, which wait on the background.
+  const permissionsLoad = loadPermissionsSection();
+  permissionsLoad.catch(() => {}); // awaited further down
+
   // Load display settings
-  const stored = await browser.storage.local.get([...DECISION_SETTINGS_KEYS, 'verboseMode', 'composerDeliveryMode', 'agentIndicatorStyle', 'selectionShortcutEnabled', AUTO_GROUP_TABS_KEY, 'helpImproveWebBrain', 'screenshotFallback', 'maxAgentSteps', 'autoScreenshot', 'useSiteAdapters', 'researchEscalationEnabled', 'researchEscalationEngine', 'voiceInputEnabled', 'alwaysAllowApiMutations', 'apiMutationObserverEnabled', 'openaiAskStreamingEnabled', 'planBeforeActMode', 'planBeforeAct', 'planReviewMode', 'planReviewConfidenceThreshold', DOWNLOAD_DIRECTORY_STORAGE_KEY, 'notifySound', 'completionConfetti', 'completionFlashTab', 'tracingEnabled', 'feedbackDiagnosticsEnabled', 'strictSecretMode', 'strictGuards', 'leanMode', 'visionMode', 'visionQuality', 'agentAllowLocalNetwork', 'scheduledTasksEnabled', 'scheduledRequireConsequentialConfirmation', 'systemOneEnabled', 'systemOneWatchEnabled', 'systemOneCompletionEnabled', 'systemOneFastClassifications', 'systemOneFastBrowser', 'systemOneWatchThreshold', 'systemOneCompletionThreshold', 'typesafeApiKey', 'providerFilter', 'requestTimeoutMs', 'selfHostedManualChoicesV1', 'clarifyTimeoutSec', 'clarifyTimeoutSemanticsV2', 'clarifyTimeoutPolicy', 'costAllowanceSessionUsd', 'costAllowanceTotalUsd', 'meteredProviderCostSpentUsd', 'screenshotRedaction', 'imageDetail', 'maxScreenshotsPerTurn', 'maxImageDimension']);
-  if (typeof stored.providerFilter === 'string' && ['all','active','local','cloud','router'].includes(stored.providerFilter)) {
+  const stored = await browser.storage.local.get([...DECISION_SETTINGS_KEYS, 'verboseMode', 'composerDeliveryMode', 'agentIndicatorStyle', 'inPageOverlayEnabled', 'selectionShortcutEnabled', AUTO_GROUP_TABS_KEY, 'helpImproveWebBrain', 'maxAgentSteps', 'autoScreenshot', 'useSiteAdapters', 'researchEscalationEnabled', 'researchEscalationEngine', 'voiceInputEnabled', 'alwaysAllowApiMutations', 'apiMutationObserverEnabled', 'openaiAskStreamingEnabled', 'planBeforeActMode', 'planBeforeAct', 'planReviewMode', 'planReviewConfidenceThreshold', DOWNLOAD_DIRECTORY_STORAGE_KEY, 'notifySound', 'completionConfetti', 'completionFlashTab', 'tracingEnabled', 'feedbackDiagnosticsEnabled', 'strictSecretMode', 'enforceActionGuards', 'strictGuards', 'leanMode', 'visionMode', 'visionQuality', 'agentAllowLocalNetwork', 'scheduledTasksEnabled', 'scheduledRequireConsequentialConfirmation', 'systemOneEnabled', 'systemOneWatchEnabled', 'systemOneCompletionEnabled', 'systemOneFastClassifications', 'systemOneFastBrowser', 'systemOneWatchThreshold', 'systemOneCompletionThreshold', 'typesafeApiKey', 'providerFilter', 'requestTimeoutMs', 'selfHostedManualChoicesV1', 'clarifyTimeoutSec', 'clarifyTimeoutSemanticsV2', 'clarifyTimeoutPolicy', 'costAllowanceSessionUsd', 'costAllowanceTotalUsd', 'meteredProviderCostSpentUsd', 'screenshotRedaction', 'imageDetail', 'maxScreenshotsPerTurn', 'maxImageDimension']);
+  if (typeof stored.providerFilter === 'string' && ['all','active','local','cloud','router','private','uncensored'].includes(stored.providerFilter)) {
     providerFilter = stored.providerFilter;
   }
   strictSecretModeOn = stored.strictSecretMode === true;
@@ -625,12 +644,19 @@ async function init() {
     composerDeliveryModeSelect.value = stored.composerDeliveryMode === 'steer' ? 'steer' : 'queue';
   }
   if (agentIndicatorStyleSelect) {
-    agentIndicatorStyleSelect.value = AGENT_INDICATOR_STYLES.includes(stored.agentIndicatorStyle) ? stored.agentIndicatorStyle : 'circuit';
+    agentIndicatorStyleSelect.value = AGENT_INDICATOR_STYLES.includes(stored.agentIndicatorStyle) ? stored.agentIndicatorStyle : 'random';
   }
-  if (selectionShortcutToggle) selectionShortcutToggle.checked = stored.selectionShortcutEnabled !== false;
+  if (inPageOverlayToggle) {
+    inPageOverlayToggle.checked = stored.inPageOverlayEnabled !== false;
+    if (isSafariWebExtension()) inPageOverlayToggle.closest('.setting-row')?.toggleAttribute('hidden', true);
+  }
+  if (selectionShortcutToggle) {
+    selectionShortcutToggle.checked = isSafariWebExtension()
+      ? stored.selectionShortcutEnabled === true
+      : stored.selectionShortcutEnabled !== false;
+  }
   if (autoGroupTabsToggle) autoGroupTabsToggle.checked = stored[AUTO_GROUP_TABS_KEY] !== false;
-  if (helpImproveToggle) helpImproveToggle.checked = false; // on by default
-  if (screenshotToggle) screenshotToggle.checked = stored.screenshotFallback ?? true; // on by default
+  if (helpImproveToggle) helpImproveToggle.checked = false;
   if (maxStepsRange && stepsValueLabel) {
     if (isUnlimitedMaxAgentSteps(stored.maxAgentSteps)) {
       maxStepsRange.value = MAX_AGENT_STEPS_UNLIMITED_SENTINEL;
@@ -708,6 +734,7 @@ async function init() {
   if (costTotalLimitInput) costTotalLimitInput.value = totalLimit.toFixed(2);
   renderCostAllowanceSpent(totalSpent, totalLimit);
   if (strictSecretToggle) strictSecretToggle.checked = stored.strictSecretMode === true; // off by default
+  if (actionGuardsToggle) actionGuardsToggle.checked = stored.enforceActionGuards !== false;
   if (strictGuardsToggle) strictGuardsToggle.checked = stored.strictGuards === true; // off by default
   if (leanModeSelect) leanModeSelect.value = normalizeLeanModeSetting(stored.leanMode); // auto by default
   if (visionModeSelect) visionModeSelect.value = normalizeVisionModeSetting(stored.visionMode); // Auto by default
@@ -779,10 +806,9 @@ async function init() {
 
   await loadCustomSkills();
 
-  // Load site permissions (capability × origin grants) + the master switch
-  await initPermissionGateToggle();
-  await renderPermissions();
-  await initScreenshotRedactionToggle();
+  // Site permissions (capability × origin grants) + the master switch,
+  // started at the top of init().
+  await permissionsLoad;
   await refreshApocalypseModeStatus();
 
   // Load providers. The decision card's Auto status reads the active one too.
@@ -795,12 +821,15 @@ async function init() {
   }
   // Tooling (UI tests, docs screenshots) waits for this before reading the page.
   document.documentElement.dataset.settingsReady = 'true';
+  // settings-presets-ui.js greys out rows whose parent switch is off.
+  document.dispatchEvent(new Event('wb-settings-loaded'));
 }
 
 // --- Site permissions (capability × origin grants) ---
 
 const PERMISSIONS_KEY = 'wb_permissions';
 const GATE_KEY = 'askBeforeConsequentialActions';
+const permissionGateToggle = document.getElementById('toggle-permission-gate');
 
 // Prompts are off when the stored setting is false or the side panel's skip
 // dialog turned them off until the browser closes (storage.session).
@@ -813,39 +842,52 @@ async function readAskBeforeConsequential() {
 }
 
 function renderPermissionGateToggle(askBefore) {
-  const toggle = document.getElementById('toggle-permission-gate');
   const warning = document.getElementById('permission-gate-warning');
-  if (toggle) toggle.checked = askBefore;
+  if (permissionGateToggle) permissionGateToggle.checked = askBefore;
   if (warning) warning.style.display = askBefore ? 'none' : '';
 }
 
-async function initPermissionGateToggle() {
-  const toggle = document.getElementById('toggle-permission-gate');
-  if (!toggle) return;
-  renderPermissionGateToggle(await readAskBeforeConsequential());
-  toggle.addEventListener('change', async () => {
-    await browser.storage.local.set({ [GATE_KEY]: toggle.checked });
-    // Turning prompts back on also ends a "this session only" skip.
-    if (toggle.checked) {
-      await Promise.resolve()
-        .then(() => browser.storage.session.remove(PERMISSION_GATE_SESSION_OFF_KEY))
-        .catch(() => {});
-    }
-    renderPermissionGateToggle(toggle.checked);
-  });
+// This section's switches are wired when the page loads, like strict secret
+// handling below, so they save from the first click. A click made before the
+// stored value has been read is already saved, and that read must not undo it.
+let permissionGateClicked = false;
+permissionGateToggle?.addEventListener('change', async () => {
+  permissionGateClicked = true;
+  await browser.storage.local.set({ [GATE_KEY]: permissionGateToggle.checked });
+  // Turning prompts back on also ends a "this session only" skip.
+  if (permissionGateToggle.checked) {
+    await Promise.resolve()
+      .then(() => browser.storage.session.remove(PERMISSION_GATE_SESSION_OFF_KEY))
+      .catch(() => {});
+  }
+  renderPermissionGateToggle(permissionGateToggle.checked);
+});
+
+async function loadPermissionGateToggle() {
+  if (!permissionGateToggle) return;
+  const askBefore = await readAskBeforeConsequential();
+  if (!permissionGateClicked) renderPermissionGateToggle(askBefore);
 }
 
 // Screenshot redaction (issue #312): local, best-effort PII blurring on
 // screenshots BEFORE they are sent to a vision model. OFF by default.
 const REDACTION_KEY = 'screenshotRedaction';
-async function initScreenshotRedactionToggle() {
-  const toggle = document.getElementById('toggle-screenshot-redaction');
-  if (!toggle) return;
+const screenshotRedactionToggle = document.getElementById('toggle-screenshot-redaction');
+let screenshotRedactionClicked = false;
+screenshotRedactionToggle?.addEventListener('change', async () => {
+  screenshotRedactionClicked = true;
+  await browser.storage.local.set({ [REDACTION_KEY]: screenshotRedactionToggle.checked });
+});
+
+async function loadScreenshotRedactionToggle() {
+  if (!screenshotRedactionToggle) return;
   const stored = await browser.storage.local.get(REDACTION_KEY);
-  toggle.checked = stored[REDACTION_KEY] === true; // OFF by default
-  toggle.addEventListener('change', async () => {
-    await browser.storage.local.set({ [REDACTION_KEY]: toggle.checked });
-  });
+  if (!screenshotRedactionClicked) screenshotRedactionToggle.checked = stored[REDACTION_KEY] === true; // OFF by default
+}
+
+// The master switch, the grants and the redaction switch; init() starts this first.
+function loadPermissionsSection() {
+  return Promise.all([loadPermissionGateToggle(), renderPermissions(), loadScreenshotRedactionToggle()]);
 }
 
 async function renderPermissions() {
@@ -1377,7 +1419,7 @@ composerDeliveryModeSelect?.addEventListener('change', async () => {
 });
 
 agentIndicatorStyleSelect?.addEventListener('change', async () => {
-  const style = AGENT_INDICATOR_STYLES.includes(agentIndicatorStyleSelect.value) ? agentIndicatorStyleSelect.value : 'circuit';
+  const style = AGENT_INDICATOR_STYLES.includes(agentIndicatorStyleSelect.value) ? agentIndicatorStyleSelect.value : 'random';
   await browser.storage.local.set({ agentIndicatorStyle: style }).catch(() => {});
 });
 
@@ -1402,6 +1444,10 @@ verboseToggle?.addEventListener('change', async () => {
   await browser.storage.local.set({ verboseMode: verboseToggle.checked }).catch(() => {});
 });
 
+inPageOverlayToggle?.addEventListener('change', async () => {
+  await browser.storage.local.set({ inPageOverlayEnabled: inPageOverlayToggle.checked }).catch(() => {});
+});
+
 selectionShortcutToggle?.addEventListener('change', async () => {
   await browser.storage.local.set({ selectionShortcutEnabled: selectionShortcutToggle.checked }).catch(() => {});
 });
@@ -1411,11 +1457,26 @@ autoGroupTabsToggle?.addEventListener('change', async () => {
 });
 
 helpImproveToggle?.addEventListener('change', async () => {
+  // Safari: the background owns the localStorage opt-in and reloads Compass
+  // config in one place; revert the toggle if that round trip fails.
+  if (isSafariWebExtension()) {
+    try {
+      await sendToBackground('set_help_improve_preference', { enabled: helpImproveToggle.checked });
+    } catch {
+      helpImproveToggle.checked = safariResearchEnabled();
+    }
+    return;
+  }
+  if (helpImproveToggle.checked) {
+    helpImproveToggle.disabled = true;
+    const granted = await requestVisualDataConsent();
+    helpImproveToggle.disabled = false;
+    if (!granted) {
+      helpImproveToggle.checked = false;
+      return;
+    }
+  }
   await browser.storage.local.set({ helpImproveWebBrain: helpImproveToggle.checked }).catch(() => {});
-});
-
-screenshotToggle?.addEventListener('change', async () => {
-  await browser.storage.local.set({ screenshotFallback: screenshotToggle.checked }).catch(() => {});
 });
 
 maxStepsRange?.addEventListener('input', () => {
@@ -1505,6 +1566,71 @@ researchEscalationToggle?.addEventListener('change', async () => {
   }).catch(() => {});
 });
 
+const pairingInput = document.getElementById('voice-pairing-key');
+if (pairingInput) {
+  const save = document.getElementById('voice-pair');
+  const clear = document.getElementById('voice-unpair');
+  const status = document.getElementById('voice-paired');
+  const local = browser.storage.local;
+  const valid = value => /^[0-9a-f]{64}$/.test(value || '');
+  const render = paired => {
+    pairingInput.value = '';
+    pairingInput.placeholder = paired ? '••••••••' : '';
+    save.disabled = true;
+    clear.disabled = !paired;
+    status.textContent = paired ? t('dictation.paired') : '';
+  };
+  local.get('voicePairingKey').then(data => render(valid(data.voicePairingKey)));
+  pairingInput.addEventListener('input', () => { save.disabled = !valid(pairingInput.value); });
+  save.onclick = async () => {
+    if (!valid(pairingInput.value)) return;
+    await local.set({ voicePairingKey: pairingInput.value });
+    render(true);
+  };
+  clear.onclick = async () => {
+    await local.remove('voicePairingKey');
+    render(false);
+  };
+}
+
+const dictationEngine = document.getElementById('dictation-engine');
+const revokeDictation = document.getElementById('dictation-revoke');
+if (dictationEngine && revokeDictation) {
+  const install = document.getElementById('dictation-install');
+  const language = document.getElementById('companion-dictation-language');
+  const languages = Object.entries(COMPANION_DICTATION_LANGUAGES).sort((a, b) => a[1].localeCompare(b[1]));
+  for (const [code, name] of languages) language.add(new Option(name, code));
+  const renderEngine = () => {
+    const offline = dictationEngine.value === 'companion';
+    install.hidden = !offline;
+    language.closest('.field').hidden = !offline;
+  };
+  const local = browser.storage.local;
+  local.get(['dictationEngine', 'dictationPermission', 'companionDictationLanguage']).then(saved => {
+    dictationEngine.value = saved.dictationEngine || 'auto';
+    language.value = normalizeCompanionDictationLanguage(saved.companionDictationLanguage);
+    renderEngine();
+    revokeDictation.hidden = !saved.dictationPermission;
+  });
+  dictationEngine.addEventListener('change', () => {
+    renderEngine();
+    local.set({ dictationEngine: dictationEngine.value });
+  });
+  language.addEventListener('change', () => local.set({ companionDictationLanguage: language.value }));
+  revokeDictation.addEventListener('click', () => local.remove('dictationPermission'));
+  browser.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return;
+    if (changes.dictationEngine) {
+      dictationEngine.value = changes.dictationEngine.newValue || 'auto';
+      renderEngine();
+    }
+    if (changes.companionDictationLanguage) {
+      language.value = normalizeCompanionDictationLanguage(changes.companionDictationLanguage.newValue);
+    }
+    if (changes.dictationPermission) revokeDictation.hidden = !changes.dictationPermission.newValue;
+  });
+}
+
 voiceInputToggle?.addEventListener('change', async () => {
   await browser.storage.local.set({ voiceInputEnabled: voiceInputToggle.checked }).catch(() => {});
 });
@@ -1532,6 +1658,9 @@ if (planBeforeActModeSelect) {
 }
 
 if (planReviewModeSelect) {
+  // A combined switch in General can change this select without a change
+  // event (settings-presets-ui.js); the threshold row still has to follow.
+  planReviewModeSelect.addEventListener('wb-setting-sync', updatePlanReviewConfidenceUI);
   planReviewModeSelect.addEventListener('change', async () => {
     const mode = PLAN_REVIEW_MODES.has(planReviewModeSelect.value) ? planReviewModeSelect.value : 'confidence';
     updatePlanReviewConfidenceUI();
@@ -1600,6 +1729,10 @@ btnResetCostSpend?.addEventListener('click', async () => {
 strictSecretToggle?.addEventListener('change', async () => {
   await browser.storage.local.set({ strictSecretMode: strictSecretToggle.checked }).catch(() => {});
   void syncDecisionStatus();
+});
+
+actionGuardsToggle?.addEventListener('change', async () => {
+  await browser.storage.local.set({ enforceActionGuards: actionGuardsToggle.checked });
 });
 
 strictGuardsToggle?.addEventListener('change', async () => {
@@ -1730,7 +1863,7 @@ decisionProviderInput?.addEventListener('change', () => {
   decisionKeyDrafts.set(previousDecisionProvider, systemOneApiKeyInput.value);
   previousDecisionProvider = decisionProviderInput.value;
   systemOneApiKeyInput.value = decisionKeyDrafts.get(previousDecisionProvider) || '';
-  decisionModelInput.value = previousDecisionProvider === 'webgpu_d1' ? D1_MODEL_ID : previousDecisionProvider === 'typesafe' ? 'jev-1.13.0' : previousDecisionProvider === 'local' ? 'kev-latest' : DEFAULT_DECISION_MODEL;
+  decisionModelInput.value = previousDecisionProvider === 'webgpu_d1' ? D1_MODEL_ID : previousDecisionProvider === 'typesafe' ? 'jev-1.14.0' : previousDecisionProvider === 'local' ? 'kev-latest' : DEFAULT_DECISION_MODEL;
   decisionModels = []; decisionVisionSupported = false;
   document.getElementById('decision-models').replaceChildren();
   document.getElementById('decision-endpoint-field').hidden = previousDecisionProvider !== 'local';
@@ -1979,6 +2112,12 @@ function readImageGenForm() {
     model: imageGenModelInput.value.trim(),
     videoModel: imageGenVideoModelInput?.value.trim() || '',
   };
+  if (provider === 'fal') {
+    // fal.ai's queue host is prefilled; the field can name your own
+    // fal-style server (an openfal server at http://127.0.0.1:8008/queue).
+    config.baseUrl = imageGenBaseUrlInput.value.trim() || MEDIA_PROVIDERS.fal.baseUrl;
+    config.videoResolution = falVideoResolution({ videoResolution: imageGenVideoResolutionInput?.value });
+  }
   if (provider === 'comfyrouter') {
     config.parameters = imageGenParametersInput.value.trim() || '{}';
     config.videoParameters = imageGenVideoParametersInput?.value.trim() || '{}';
@@ -1990,19 +2129,26 @@ function updateImageGenProvider() {
   const provider = imageGenProviderInput?.value || 'fal';
   const meta = MEDIA_PROVIDERS[provider] || MEDIA_PROVIDERS.fal;
   const local = provider === 'comfyui';
+  // The Fal provider's queue host is editable: fal.ai's by default, your own
+  // fal-style server (an openfal server) when the field names one.
+  const selfHostedFal = provider === 'fal'
+    && imageGenBaseUrlInput?.value.trim() && imageGenBaseUrlInput.value.trim() !== MEDIA_PROVIDERS.fal.baseUrl;
+  const examples = selfHostedFal ? FAL_SELF_HOST_EXAMPLE : meta;
   for (const [id, hidden] of [
     ['image-gen-key-field', local], ['image-gen-model-field', local], ['image-gen-video-model-field', local],
-    ['image-gen-url-field', !local], ['image-gen-workflow-field', !local], ['image-gen-video-workflow-field', !local],
+    ['image-gen-url-field', !(local || provider === 'fal')], ['image-gen-workflow-field', !local], ['image-gen-video-workflow-field', !local],
+    ['image-gen-video-resolution-field', provider !== 'fal'],
     ['image-gen-parameters-field', provider !== 'comfyrouter'], ['image-gen-video-parameters-field', provider !== 'comfyrouter'],
   ]) {
     const field = document.getElementById(id); if (field) field.hidden = hidden;
   }
-  if (imageGenApiKeyInput) imageGenApiKeyInput.placeholder = meta.keyPlaceholder || '';
-  if (imageGenModelInput) imageGenModelInput.placeholder = meta.model || '';
-  if (imageGenVideoModelInput) imageGenVideoModelInput.placeholder = meta.videoModel || '';
+  if (imageGenApiKeyInput) imageGenApiKeyInput.placeholder = selfHostedFal ? '' : meta.keyPlaceholder || '';
+  if (imageGenBaseUrlInput) imageGenBaseUrlInput.placeholder = provider === 'fal' ? (selfHostedFal ? FAL_SELF_HOST_EXAMPLE.baseUrl : MEDIA_PROVIDERS.fal.baseUrl) : MEDIA_PROVIDERS.comfyui.baseUrl;
+  if (imageGenModelInput) imageGenModelInput.placeholder = examples.model || '';
+  if (imageGenVideoModelInput) imageGenVideoModelInput.placeholder = examples.videoModel || '';
   const hint = document.getElementById('image-gen-provider-hint');
   if (hint) hint.textContent = t(`st.imagegen.hint.${provider}`) + ' ';
-  const docs = document.getElementById('image-gen-docs'); if (docs) docs.href = meta.docs;
+  const docs = document.getElementById('image-gen-docs'); if (docs) docs.href = selfHostedFal ? 'https://openfal.org/' : meta.docs;
 }
 
 function renderImageGenConfig(config) {
@@ -2012,7 +2158,8 @@ function renderImageGenConfig(config) {
   if (imageGenApiKeyInput) imageGenApiKeyInput.value = config.apiKey || '';
   if (imageGenModelInput) imageGenModelInput.value = config.model || '';
   if (imageGenVideoModelInput) imageGenVideoModelInput.value = config.videoModel || '';
-  if (imageGenBaseUrlInput) imageGenBaseUrlInput.value = config.baseUrl || MEDIA_PROVIDERS.comfyui.baseUrl;
+  if (imageGenVideoResolutionInput) imageGenVideoResolutionInput.value = falVideoResolution(config);
+  if (imageGenBaseUrlInput) imageGenBaseUrlInput.value = config.baseUrl || MEDIA_PROVIDERS[provider]?.baseUrl || MEDIA_PROVIDERS.comfyui.baseUrl;
   const jsonText = value => (typeof value === 'object' && value ? JSON.stringify(value, null, 2) : value || '');
   if (imageGenWorkflowInput) imageGenWorkflowInput.value = jsonText(config.workflow);
   if (imageGenVideoWorkflowInput) imageGenVideoWorkflowInput.value = jsonText(config.videoWorkflow);
@@ -2030,6 +2177,8 @@ imageGenProviderInput?.addEventListener('change', () => {
   if (imageGenTestResult) imageGenTestResult.classList.remove('show');
 });
 document.addEventListener('wb-locale-changed', updateImageGenProvider);
+// The model placeholders and the setup guide follow the server the field names.
+imageGenBaseUrlInput?.addEventListener('input', updateImageGenProvider);
 
 async function saveImageGenForm() {
   const config = readImageGenForm();
@@ -2298,6 +2447,7 @@ async function loadUserMemorySettings() {
   if (userMemoryAutoToggle) userMemoryAutoToggle.checked = res.autoCaptureEnabled === true;
   if (userMemoryFormToggle) userMemoryFormToggle.checked = res.formCaptureEnabled === true;
   if (userMemoryMaxCharsInput) userMemoryMaxCharsInput.value = String(res.maxPromptChars ?? USER_MEMORY_DEFAULT_MAX_PROMPT_CHARS);
+  document.dispatchEvent(new Event('wb-settings-loaded'));
   renderUserMemoryRecords(res.records || []);
 }
 
@@ -2515,11 +2665,8 @@ async function checkAndAutoSelectCompanionModel(id) {
     if (!config) return;
 
     const currentModel = String(config.model || '').trim();
-    let selectedModel = currentModel;
-    if (!currentModel || !res.models.includes(currentModel)) {
-      selectedModel = selectPreferredCompanionModel(res.models);
-    }
-    if (!selectedModel) return;
+    const selectedModel = selectPreferredCompanionModel(res.models, currentModel);
+    if (!res.models.includes(selectedModel)) return;
 
     const needsUpdate = config.model !== selectedModel || !config.configured;
     if (needsUpdate) {
@@ -2543,6 +2690,8 @@ async function checkAndAutoSelectCompanionModel(id) {
         markConfigured: true,
       });
 
+      const modelInput = document.querySelector(`input[data-provider="${id}"][data-key="model"]`);
+      if (modelInput?.value.trim() === currentModel) modelInput.value = selectedModel;
       updateCollapsedProviderHeader(id, config);
     }
   } catch {
@@ -2554,11 +2703,9 @@ async function checkAndAutoSelectCompanionModel(id) {
 
 async function confirmResearchSharing(event) {
   const input = event.currentTarget;
+  // Checking the box is the opt-in; Firefox still asks its own native
+  // data-collection consent before anything can be sent.
   if (!input.checked) return;
-  if (!window.confirm(t('st.providers.share_research.confirm'))) {
-    event.preventDefault();
-    return;
-  }
   // Keep the setting off while Firefox asks for native collection consent.
   // Call request directly in the click handler, before the first await, to
   // preserve the user gesture required by the permissions API.
@@ -2720,7 +2867,15 @@ function providerApiKeyWarning(id, config) {
   if (!input) return '';
   const rawApiKey = String(config.apiKey || '').trim();
   const apiKey = DUMMY_API_KEYS.has(rawApiKey) ? '' : rawApiKey;
-  const keyIsOptional = providersData[id]?.category === 'local' && config.requiresApiKey !== true;
+  let isLocalOpenLLM = false;
+  if (providerDefinitionId(id) === 'openllm') {
+    try {
+      const endpoint = new URL(config.baseUrl);
+      isLocalOpenLLM = endpoint.protocol === 'http:' && isLoopbackHostname(endpoint.hostname);
+    } catch { /* An invalid URL is not a local daemon endpoint. */ }
+  }
+  const keyIsOptional = (providersData[id]?.category === 'local' || isLocalOpenLLM)
+    && config.requiresApiKey !== true;
   const looksInvalid = apiKey ? apiKey.length < MIN_API_KEY_LENGTH : !keyIsOptional;
   input.setAttribute('aria-invalid', looksInvalid ? 'true' : 'false');
   return looksInvalid ? t('st.providers.api_key_warning') : '';
@@ -2911,15 +3066,11 @@ function renderProviderCompatibilitySettings(id, config) {
   `;
 }
 
-// Effective tier for the dropdown's initial value — same precedence as the
-// provider getter: cloud is forced full; an explicit promptTier wins; the
-// legacy useCompactPrompt boolean maps to compact; otherwise local → mid.
-function effectivePromptTier(config) {
-  if ((config.category || 'cloud') === 'cloud') return 'full';
-  const tier = config.promptTier;
-  if (tier === 'compact' || tier === 'mid' || tier === 'full') return tier;
-  if (config.useCompactPrompt) return 'compact';
-  return config.category === 'local' ? 'mid' : 'full';
+// Effective tier for the dropdown's initial value: the provider getter's own
+// rule (providers/prompt-tier.js), with a config that names no category taken
+// as cloud. A local relay's stored tier counts only once the user chose it.
+function effectivePromptTier(config, providerId = '') {
+  return resolvePromptTier({ ...config, category: config.category || 'cloud' }, providerId);
 }
 
 function providerDisplayLabel(id, config = {}) {
@@ -2951,6 +3102,7 @@ function providerSearchTextForEntry(id, config, fieldDefs) {
       : '',
     config.type,
     config.category,
+    ...providerCategories(id, config),
     config.model,
     config.baseUrl,
     fieldText,
@@ -3067,6 +3219,78 @@ async function refreshWebbrainPaymentNotice() {
   }
 }
 
+// The Compass card shows the weekly cloud allowance as a service of its own:
+// what is used, when it resets, and a sign-up link for more usage.
+async function refreshCompassUsage() {
+  const slot = providersContainer.querySelector('.compass-usage');
+  const deviceGuid = providersData.webbrain_cloud?.deviceGuid;
+  if (!slot || !deviceGuid) return;
+  const cached = refreshCompassUsage._cache;
+  if (cached?.deviceGuid === deviceGuid && Date.now() - cached.fetchedAt < 30000) {
+    renderCompassUsage(slot, cached.usage, deviceGuid);
+    return;
+  }
+  try {
+    const response = await fetch('https://api.webbrain.one/usage', {
+      headers: { 'X-WebBrain-Device-Id': deviceGuid, 'X-WebBrain-Client': 'extension' },
+      cache: 'no-store',
+      credentials: 'omit',
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return;
+    const usage = await response.json();
+    refreshCompassUsage._cache = { deviceGuid, usage, fetchedAt: Date.now() };
+    renderCompassUsage(slot, usage, deviceGuid);
+  } catch {
+    /* An unavailable usage report must not interrupt settings. */
+  }
+}
+
+function renderCompassUsage(slot, usage, deviceGuid) {
+  if (!slot.isConnected) return;
+  const base = usage ? Number(usage.weekly_limit_usd) || Number(usage.base_weekly_allowance_usd) || 0 : 0;
+  const promoLeft = usage ? Math.max(0, Number(usage.promotional_balance_usd) || 0) : 0;
+  const promoSpent = usage ? Math.max(0, Number(usage.promotional_spent_usd) || 0) : 0;
+  const capacity = base + promoLeft + promoSpent;
+  if (!(capacity > 0)) {
+    slot.hidden = true;
+    slot.removeAttribute('style');
+    slot.replaceChildren();
+    return;
+  }
+  // The week's use already includes what came out of promotional credit, so
+  // the base allowance is what was spent beyond that credit; credit left
+  // still counts toward the window.
+  const baseSpent = Math.min(base, Math.max(0, (Number(usage.weekly_used_usd) || 0) - promoSpent));
+  const left = Math.max(0, Math.min(100, Math.round(((base - baseSpent + promoLeft) / capacity) * 100)));
+  const line = document.createElement('p');
+  line.textContent = t('st.providers.compass_usage', { pct: left });
+  const reset = new Date(usage.next_reset_at || '');
+  const summary = document.createElement('div');
+  if (usage.tier === 'free' && base > 0) {
+    const allowance = document.createElement('p');
+    allowance.textContent = t('st.providers.compass_free_credit', { amount: formatQuotaUsd(base, getLocale()) });
+    summary.append(allowance);
+  }
+  summary.append(line);
+  if (!Number.isNaN(reset.getTime())) {
+    const resetLine = document.createElement('p');
+    resetLine.textContent = t('st.providers.compass_resets', { time: reset.toLocaleString(getLocale(), { timeZoneName: 'short' }) });
+    summary.append(resetLine);
+  }
+  const signup = document.createElement('a');
+  signup.className = 'compass-usage-signup';
+  signup.href = webbrainSubscribeUrl(deviceGuid);
+  signup.target = '_blank';
+  signup.rel = 'noopener noreferrer';
+  signup.textContent = t('st.providers.compass_signup');
+  slot.replaceChildren(summary, ...(usage.tier === 'free' ? [signup] : []));
+  slot.style.cssText = 'margin-top:10px;padding:12px;border-radius:6px;border:1px solid rgba(74,144,217,0.22);'
+    + 'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;font-size:12px;color:var(--text2);';
+  signup.style.cssText = 'color:var(--accent,#4A90D9);text-decoration:none;white-space:nowrap;';
+  slot.hidden = false;
+}
+
 function renderProviders() {
   if (!providersContainer) return;
   providersContainer.innerHTML = '';
@@ -3113,6 +3337,15 @@ function renderProviders() {
       .sort((a, b) => a.rank - b.rank || a.index - b.index)
       .map(({ entry }) => entry);
   }
+  const keyScopedModelProviders = Object.entries(ADDITIONAL_PROVIDER_DEFAULTS)
+    .filter(([, def]) => def.keyScopedModels)
+    .map(([providerId]) => providerId);
+  const modelLoadingProviders = [
+    'custom_openai',
+    'llamacpp', 'ollama', 'ods', 'lmstudio', 'osaurus', 'jan', 'rapidmlx', 'vllm',
+    'sglang', 'localai', 'gpt4all', 'webbrain_companion', 'local_openai_proxy',
+    'unsloth', 'maple', 'strata', ...keyScopedModelProviders,
+  ];
   let visibleCount = 0;
   for (const [id, config] of entries) {
     const isSelected = id === activeProviderId;
@@ -3120,9 +3353,9 @@ function renderProviders() {
     const definitionId = providerDefinitionId(id, config);
     const fieldDefs = providerConfigs[definitionId]?.fields || [];
 
-    const category = config.category || 'cloud';
+    const categories = providerCategories(id, config);
     if (providerFilter === 'active' && !isConfigured) continue;
-    if (providerFilter !== 'all' && providerFilter !== 'active' && category !== providerFilter && !isSelected) continue;
+    if (providerFilter !== 'all' && providerFilter !== 'active' && !categories.includes(providerFilter) && !isSelected) continue;
     if (providerQuery && !providerSearchTextForEntry(id, config, fieldDefs).includes(providerQuery)) continue;
     visibleCount++;
 
@@ -3132,20 +3365,24 @@ function renderProviders() {
     let fieldsHTML = '';
     let collapsedFieldsHTML = '';
     for (const field of fieldDefs) {
+      const canLoadModels = field.key === 'model' && modelLoadingProviders.includes(definitionId);
       let fieldHTML = '';
       const label = field.labelKey ? t(field.labelKey) : (field.label || field.key);
       const placeholder = field.placeholderKey ? t(field.placeholderKey) : (field.placeholder || '');
       if (field.type === 'select') {
         const current = field.key === 'promptTier'
-          ? effectivePromptTier(config)
+          ? effectivePromptTier(config, id)
           : (config[field.key] ?? field.options[0]?.value);
         const optionsHTML = field.options
           .map(o => `<option value="${escapeHtml(o.value)}"${o.value === current ? ' selected' : ''}>${escapeHtml(o.labelKey ? t(o.labelKey) : o.label)}</option>`)
           .join('');
+        // A tier already chosen (saved, or picked and kept through a
+        // re-render) stays chosen, so Save keeps sending promptTierChosen.
+        const tierChosenAttr = (field.key === 'promptTier' && config.promptTierChosen === true) ? ' data-tier-chosen="true"' : '';
         fieldHTML += `
           <div class="field">
             <label>${escapeHtml(label)}</label>
-            <select data-provider="${id}" data-key="${field.key}" data-type="select">${optionsHTML}</select>
+            <select data-provider="${id}" data-key="${field.key}" data-type="select"${tierChosenAttr}>${optionsHTML}</select>
           </div>
         `;
         if (VISION_UI_PROVIDER_IDS.has(definitionId) && field.key === 'visionMode') {
@@ -3155,17 +3392,22 @@ function renderProviders() {
       } else if (field.type === 'checkbox') {
         const isChecked = !!config[field.key];
         const checked = isChecked ? 'checked' : '';
+        const infoText = field.infoKey ? t(field.infoKey) : '';
+        const infoHTML = infoText
+          ? `<span class="field-info" tabindex="0" role="note" data-tip="${escapeHtml(infoText)}" aria-label="${escapeHtml(infoText)}">i</span>`
+          : '';
         fieldHTML += `
           <div class="field" style="display:flex;align-items:center;gap:8px;flex-direction:row;">
             <input type="checkbox" data-provider="${id}" data-key="${field.key}" data-type="checkbox" ${checked}
                    style="width:auto;cursor:pointer;">
             <label style="margin:0;cursor:pointer;">${escapeHtml(label)}</label>
+            ${infoHTML}
           </div>
         `;
         if (field.hintKey) {
           fieldHTML += `<div class="field-hint" style="margin:-4px 0 10px;font-size:12px;color:var(--text2);">${escapeHtml(t(field.hintKey))}</div>`;
         }
-        } else if (field.suggestions && field.key === 'model') {
+      } else if (field.suggestions && field.key === 'model' && !canLoadModels) {
         const rawVal = config[field.key] || '';
         const isCustom = rawVal && !field.suggestions.includes(rawVal);
         const isBlankDuplicate = config.isDuplicate && !rawVal;
@@ -3185,8 +3427,6 @@ function renderProviders() {
           </div>
         `;
       } else {
-        const localModelProviders = ['custom_openai', 'llamacpp', 'ollama', 'ods', 'lmstudio', 'osaurus', 'jan', 'vllm', 'sglang', 'localai', 'gpt4all', 'webbrain_companion', 'local_openai_proxy', 'unsloth'];
-        const canLoadModels = localModelProviders.includes(definitionId) && field.key === 'model';
         const listAttr = canLoadModels ? `list="models-${id}"` : '';
         const datalistHTML = canLoadModels ? `<datalist id="models-${id}"></datalist>` : '';
         const loadedModelsDialogHTML = canLoadModels
@@ -3279,13 +3519,30 @@ function renderProviders() {
               style="${linkStyle}">webbrain.one/subscribe</a>`;
       const accountLink = `<a href="${escapeHtml(accountHref)}" target="_blank" rel="noopener noreferrer"
               style="${linkStyle}">api.webbrain.one/account</a>`;
+      // The account dashboard names attached browsers by this id ("Attached to
+      // 528bd573...0189"); showing the full id here lets users tell a spent
+      // allowance apart from a subscription attached to another browser.
+      const deviceIdLine = config.deviceGuid
+        ? `<div class="compass-device-id" style="margin-top:8px;display:flex;align-items:center;gap:8px;">
+             <span>${escapeHtml(t('quota.deviceId', { guid: config.deviceGuid }))}</span>
+             <button type="button" class="btn-secondary compass-device-id-copy" data-guid="${escapeHtml(config.deviceGuid)}">${escapeHtml(t('quota.deviceIdCopy'))}</button>
+           </div>`
+        : '';
       providerNote = `<div style="margin-top:10px;padding:10px 12px;border-radius:6px;
                   background:rgba(74,144,217,0.08);border:1px solid rgba(74,144,217,0.22);
                   font-size:12px;color:var(--text2);line-height:1.5;">
            ${t('st.providers.webbrain_data_use.body', { privacyLink, subscribeLink, accountLink })}
+           ${deviceIdLine}
          </div>`;
     }
     const extensionOrigin = browser.runtime.getURL('').replace(/\/$/, '');
+    const inceptionWarning = usesInceptionDirectEndpoint(definitionId, config.baseUrl)
+      ? `<aside class="provider-warning" role="note">
+           <p>${escapeHtml(t('st.providers.inception_wind_down.body'))}</p>
+           <a href="https://docs.inceptionlabs.ai/support/wind-down"
+              target="_blank" rel="noopener noreferrer">${escapeHtml(t('st.providers.inception_wind_down.link'))} ↗</a>
+         </aside>`
+      : '';
     const ollamaWarningTitleId = `ollama-warning-title-${id}`;
     const ollamaWarning = definitionId === 'ollama'
       ? `<aside class="provider-warning provider-ollama-warning" role="note"
@@ -3307,6 +3564,10 @@ function renderProviders() {
     const subscriptionGuide = providerSubscriptionGuideHtml(definitionId);
     const body = `
       ${subscriptionGuide}
+      ${id === 'webbrain_cloud' ? `<aside class="provider-subscription-guide compass-plan" role="note">
+        <span>${escapeHtml(t('st.providers.compass_plan'))}</span>
+        <a href="https://www.webbrain.one/docs/faq/#cloud-subscription" target="_blank" rel="noopener noreferrer">${escapeHtml(t('st.providers.compass_plan_details'))}</a>
+      </aside>` : ''}
       ${id !== 'webbrain_cloud' ? `<div class="field">
         <label for="provider-title-${id}">${escapeHtml(t('st.providers.title'))}</label>
         <input id="provider-title-${id}" type="text" data-provider="${id}" data-key="label"
@@ -3314,7 +3575,8 @@ function renderProviders() {
       </div>` : ''}
       ${fieldsHTML}
       ${providerNote}
-      ${id === 'webbrain_cloud' ? '<div class="webbrain-payment-notice" role="status" hidden></div>' : ''}
+      ${id === 'webbrain_cloud' ? '<div class="compass-usage" role="status" hidden></div><div class="webbrain-payment-notice" role="status" hidden></div>' : ''}
+      ${inceptionWarning}
       ${ollamaWarning}
       ${isCompanion ? '' : compatibilitySettings}
       <div class="btn-row">
@@ -3330,7 +3592,7 @@ function renderProviders() {
 
     providersContainer.appendChild(wrapCollapsibleCard(id, config, isSelected, isConfigured, body));
     const expanded = isSelected || expandedProviders.has(id);
-    if (!expanded && isCompanion) {
+    if (isCompanion && (!expanded || config.model === COMPANION_LEGACY_BONSAI_MODEL)) {
       void checkAndAutoSelectCompanionModel(id);
     }
   }
@@ -3345,6 +3607,7 @@ function renderProviders() {
   }
 
   refreshWebbrainPaymentNotice();
+  refreshCompassUsage();
   restoreProviderApiKeyWarnings();
 
   document.querySelectorAll('.btn-save').forEach(btn => {
@@ -3363,6 +3626,32 @@ function renderProviders() {
     const eventName = input.tagName === 'SELECT' ? 'change' : 'input';
     input.addEventListener(eventName, () => {
       markProviderDirty(input.dataset.provider);
+      const { provider: id, key } = input.dataset;
+      const defId = providerDefinitionId(id, providersData[id]);
+      const catalogDef = ADDITIONAL_PROVIDER_DEFAULTS[defId];
+      if ((key === 'apiKey' || key === 'baseUrl') && catalogDef?.keyScopedModels) {
+        if (key === 'baseUrl') {
+          const prevBase = String(providersData[id]?.baseUrl || catalogDef.baseUrl || '').trim();
+          const nextBase = String(input.value || '').trim();
+          if (prevBase && nextBase) {
+            let clearKey = false;
+            try {
+              clearKey = new URL(prevBase).origin !== new URL(nextBase).origin;
+            } catch {
+              clearKey = true;
+            }
+            if (clearKey) {
+              const keyInput = document.querySelector(`input[data-provider="${id}"][data-key="apiKey"]`);
+              if (keyInput && keyInput.value) keyInput.value = '';
+              if (providersData[id]) providersData[id].apiKey = '';
+            }
+          }
+        }
+        // Discard the previous group's list even if its request is still in flight.
+        providerModelLoadGenerations.set(id, (providerModelLoadGenerations.get(id) || 0) + 1);
+        clearProviderLoadedModels(id);
+        setProviderLoadModelsStatus(id, '');
+      }
       if (input.dataset.key === 'contextWindow') {
         input.dataset.manuallyEdited = 'true';
         input.dataset.editVersion = String((Number(input.dataset.editVersion) || 0) + 1);
@@ -3385,6 +3674,15 @@ function renderProviders() {
       window.open(href, '_blank', 'noopener,noreferrer');
     });
   });
+  document.querySelectorAll('.compass-device-id-copy').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(btn.dataset.guid || '');
+        btn.textContent = t('quota.deviceIdCopied');
+        setTimeout(() => { btn.textContent = t('quota.deviceIdCopy'); }, 1500);
+      } catch { /* clipboard unavailable; the id stays visible to select */ }
+    });
+  });
   document.querySelectorAll('.model-select').forEach(sel => {
     sel.addEventListener('change', () => {
       const providerId = sel.dataset.modelFor;
@@ -3398,6 +3696,7 @@ function renderProviders() {
         input.style.display = 'none';
         input.value = sel.value;
       }
+      refreshAigrowContextWindow(providerId);
       syncInferredOpenRouterRoutingVariant(providerId, input.value);
       markProviderDirty(providerId);
       refreshProviderCompatibilitySummary(providerId);
@@ -3406,6 +3705,9 @@ function renderProviders() {
   });
   document.querySelectorAll('select[data-key="visionMode"]').forEach((select) => {
     select.addEventListener('change', () => refreshVisionStatus(select.dataset.provider));
+  });
+  document.querySelectorAll('select[data-key="promptTier"]').forEach((select) => {
+    select.addEventListener('change', () => { select.dataset.tierChosen = 'true'; });
   });
   document.querySelector('select[data-provider="ollama"][data-key="visionMode"]')?.addEventListener('change', refreshOllamaVisionStatus);
   document.querySelectorAll('.provider-compatibility select[data-provider], .provider-compatibility textarea[data-provider]').forEach((input) => {
@@ -3421,6 +3723,7 @@ function renderProviders() {
   document.querySelectorAll('input[data-key="model"], input[data-key="baseUrl"]').forEach((input) => {
     input.addEventListener('input', () => {
       if (input.dataset.key === 'model') syncInferredOpenRouterRoutingVariant(input.dataset.provider, input.value);
+      refreshAigrowContextWindow(input.dataset.provider);
       refreshProviderCompatibilitySummary(input.dataset.provider);
       refreshVisionStatus(input.dataset.provider);
       if (providerDefinitionId(input.dataset.provider) === 'ollama') refreshVisionStatus(input.dataset.provider);
@@ -3488,21 +3791,26 @@ function renderProviderFilterBar() {
     local: '<svg class="provider-filter-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>',
     cloud: '<svg class="provider-filter-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>',
     router: '<svg class="provider-filter-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M7.76 16.24a6 6 0 0 1 0-8.49"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M4.93 19.07a10 10 0 0 1 0-14.14"/></svg>',
+    private: '<svg class="provider-filter-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
+    uncensored: '<svg class="provider-filter-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>',
   };
   const filters = [
-    { key: 'all',    labelKey: 'st.providers.filter.all' },
+    { key: 'all', labelKey: 'st.providers.filter.all' },
     { key: 'active', labelKey: 'st.providers.active' },
-    { key: 'local',  labelKey: 'st.providers.filter.local' },
-    { key: 'cloud',  labelKey: 'st.providers.filter.cloud' },
+    { key: 'local', labelKey: 'st.providers.filter.local' },
+    { key: 'cloud', labelKey: 'st.providers.filter.cloud' },
     { key: 'router', labelKey: 'st.providers.filter.router' },
+    { key: 'private', labelKey: 'st.providers.filter.private' },
+    { key: 'uncensored', labelKey: 'st.providers.filter.uncensored' },
   ];
   const filterCounts = Object.entries(providersData).reduce((counts, [id, config]) => {
     counts.all += 1;
     if (providerIsActive(id, config)) counts.active += 1;
-    const category = config.category || 'cloud';
-    if (Object.hasOwn(counts, category) && category !== 'all') counts[category] += 1;
+    for (const category of providerCategories(id, config)) {
+      if (Object.hasOwn(counts, category) && category !== 'all') counts[category] += 1;
+    }
     return counts;
-  }, { all: 0, active: 0, local: 0, cloud: 0, router: 0 });
+  }, { all: 0, active: 0, local: 0, cloud: 0, router: 0, private: 0, uncensored: 0 });
   for (const f of filters) {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -3572,8 +3880,13 @@ function wrapCollapsibleCard(id, config, isSelected, isConfigured, bodyHtml) {
   const expanded = isSelected || expandedProviders.has(id);
   const card = document.createElement('div');
   card.className = `provider-card ${isSelected ? 'selected' : ''} ${isConfigured ? 'configured' : ''} ${expanded ? 'expanded' : 'collapsed'}`;
+  const categories = providerCategories(id, config);
   card.dataset.providerId = id;
-  card.dataset.providerCategory = config.category || 'cloud';
+  card.dataset.providerCategory = categories[0] || 'cloud';
+  card.dataset.providerCategories = categories.join(' ');
+  const categoryBadgesHtml = categories
+    .map((category) => `<span class="provider-category-badge provider-category-${escapeHtml(category)}">${escapeHtml(category)}</span>`)
+    .join('');
 
   const header = document.createElement('div');
   header.className = 'provider-header provider-header-clickable';
@@ -3590,7 +3903,7 @@ function wrapCollapsibleCard(id, config, isSelected, isConfigured, bodyHtml) {
       ${providerIconHtml(providerDefinitionId(id, config), label)}
       <span class="provider-name">${escapeHtml(label)}</span>
       <span class="provider-type">${escapeHtml(config.type)}</span>
-      ${config.category ? `<span class="provider-category-badge provider-category-${escapeHtml(config.category)}">${escapeHtml(config.category)}</span>` : ''}
+      ${categoryBadgesHtml}
       ${modelStr ? `<span class="provider-model" title="${escapeHtml(modelStr)}">${escapeHtml(modelStr)}</span>` : ''}
     </div>
     <span class="provider-status-badges">
@@ -3669,6 +3982,16 @@ function applyProviderBaseUrl(id, baseUrl) {
   const input = document.querySelector(`input[data-provider="${id}"][data-key="baseUrl"]`);
   if (input && input.value !== baseUrl) input.value = baseUrl;
   refreshVisionStatus(id);
+}
+
+function refreshAigrowContextWindow(id) {
+  if (providerDefinitionId(id) !== 'aigrow') return;
+  const contextInput = document.querySelector(`input[data-provider="${id}"][data-key="contextWindow"]`);
+  if (!contextInput || contextInput.dataset.manuallyEdited === 'true') return;
+  const model = document.querySelector(`input[data-provider="${id}"][data-key="model"]`)?.value;
+  const baseUrl = document.querySelector(`input[data-provider="${id}"][data-key="baseUrl"]`)?.value;
+  const contextWindow = aigrowDefaultContextWindow(model, baseUrl);
+  if (contextWindow != null) contextInput.value = String(contextWindow);
 }
 
 const providerContextPendingSnapshots = new Map();
@@ -3865,6 +4188,9 @@ async function saveProvider(id, { showFlash = true, markConfigured = true } = {}
       if (input.dataset.key === 'contextWindow') {
         config.manualContextWindow = input.dataset.manuallyEdited === 'true';
       }
+      // A tier picked in the menu is the user's choice, which a local relay
+      // needs before its stored tier counts (providers/prompt-tier.js).
+      if (input.dataset.key === 'promptTier' && input.dataset.tierChosen === 'true') config.promptTierChosen = true;
     });
     if (typeof config.label === 'string') config.label = config.label.trim();
     apiKeyWarning = providerApiKeyWarning(id, config);
@@ -3980,6 +4306,9 @@ function syncInputsIntoProvidersData() {
     if (key === 'contextWindow') {
       providersData[id].manualContextWindow = input.dataset.manuallyEdited === 'true';
     }
+    // Keep an unsaved tier pick a choice: a local relay's tier counts only
+    // with promptTierChosen, so without it the rebuilt menu reads Full.
+    if (key === 'promptTier' && input.dataset.tierChosen === 'true') providersData[id].promptTierChosen = true;
   });
 }
 
@@ -3987,6 +4316,7 @@ const PROVIDER_REFRESH_MANAGED_KEYS = new Set([
   'id',
   'type',
   'category',
+  'categories',
   'configured',
   'duplicateOf',
   'sourceProviderId',
@@ -4018,7 +4348,7 @@ async function duplicateProvider(id) {
     restoreProviderDrafts(providerDrafts);
     expandedProviders.add(created.providerId);
     providerSearchQuery = '';
-    if (providerFilter !== 'all' && providerFilter !== providersData[created.providerId]?.category) {
+    if (providerFilter !== 'all' && !providerCategories(created.providerId, providersData[created.providerId]).includes(providerFilter)) {
       providerFilter = 'all';
       await browser.storage.local.set({ providerFilter }).catch(() => {});
     }
@@ -4086,6 +4416,18 @@ async function sendToBackground(action, data = {}) {
 init();
 
 // Firefox-only companion controls; kept off by default for extension-only users.
+if (isSafariWebExtension()) {
+  document.getElementById('firefox-bidi-card')?.remove();
+  document.getElementById('safari-capabilities')?.removeAttribute('hidden');
+  const consentContainer = document.getElementById('safari-ai-consent-settings');
+  if (consentContainer) {
+    installSafariConsentSettings(consentContainer, async () => {
+      const res = await sendToBackground('safari_active_recipient', {});
+      return res?.ok ? res.recipient : null;
+    });
+  }
+  configureSafariResearchCopy(document);
+}
 const bidiEnabled = document.getElementById('firefox-bidi-enabled');
 const bidiPort = document.getElementById('firefox-bidi-port');
 const bidiStatus = document.getElementById('firefox-bidi-status');

@@ -11,6 +11,7 @@ import {
   USER_MEMORY_STORAGE_KEY,
 } from './agent/user-memory.js';
 import { AUTO_GROUP_TABS_KEY } from './tab-group-preference.js';
+import { isSafariWebExtension } from './safari-ai-consent.js';
 import { normalizeSettings as normalizeSafeSocialSettings, SETTINGS_KEY as SAFE_SOCIAL_SETTINGS_KEY } from './safesocial/config.js';
 import { normalizeUiScale, UI_SCALE_STORAGE_KEY } from './ui/ui-scale.js';
 import { DECISION_FEATURE_KEYS, DECISION_MODES, resolveDecisionConfig, resolveDecisionMode } from './agent/decision-config.js';
@@ -20,15 +21,17 @@ export const MAX_CONFIG_IMPORT_CHARS = 10_000_000;
 
 // This is intentionally an allowlist of user-controlled Settings state. It
 // excludes conversations, traces, schedules, usage counters, the WebBrain
-// Cloud device ID, and Cloud Sync session/token metadata.
+// Cloud device ID, and Cloud Sync session/token metadata. Help Improve consent
+// stays on this device. Older exports wrote true even without a user choice.
 export const DEFAULT_CONFIG_SETTINGS = Object.freeze({
   wbLocale: 'en',
   themeMode: 'system',
   [UI_SCALE_STORAGE_KEY]: 100,
   verboseMode: false,
   composerDeliveryMode: 'queue',
-  agentIndicatorStyle: 'circuit',
-  selectionShortcutEnabled: true,
+  agentIndicatorStyle: 'random',
+  inPageOverlayEnabled: true,
+  selectionShortcutEnabled: !isSafariWebExtension(),
   [AUTO_GROUP_TABS_KEY]: true,
   helpImproveWebBrain: false,
   screenshotFallback: true,
@@ -38,6 +41,12 @@ export const DEFAULT_CONFIG_SETTINGS = Object.freeze({
   clarifyTimeoutSemanticsV2: true,
   clarifyTimeoutPolicy: 'finish',
   autoScreenshot: 'navigation',
+  imageDetail: 'auto',
+  maxScreenshotsPerTurn: 0,
+  maxImageDimension: 1568,
+  // Settings → Advanced → Cookie banners: 'agent' (tabs an Act/Dev run drives),
+  // 'everywhere' or 'off' (agent/cookie-banner-host.js).
+  cookieBanners: 'agent',
   useSiteAdapters: true,
   researchEscalationEnabled: false,
   researchEscalationEngine: 'chatgpt',
@@ -45,6 +54,11 @@ export const DEFAULT_CONFIG_SETTINGS = Object.freeze({
   alwaysAllowApiMutations: true,
   apiMutationObserverEnabled: true,
   pdfViewerEnabled: true,
+  // Chrome's Settings → General → New tab switch (opt-in, src/newtab/src/lib/gate.js).
+  // Firefox has no switch and never reads it, but carries it like
+  // pdfViewerEnabled so both builds share one schema and a Chrome export keeps
+  // the choice through a Firefox round trip.
+  newTabEnabled: false,
   webMcpEnabled: true,
   openaiAskStreamingEnabled: true,
   planBeforeActMode: 'try',
@@ -58,6 +72,7 @@ export const DEFAULT_CONFIG_SETTINGS = Object.freeze({
   tracingEnabled: false,
   feedbackDiagnosticsEnabled: false,
   strictSecretMode: false,
+  enforceActionGuards: true,
   strictGuards: false,
   leanMode: 'auto',
   visionMode: 'auto',
@@ -129,11 +144,16 @@ export const DEFAULT_CONFIG_SETTINGS = Object.freeze({
 export const CONFIG_STORAGE_KEYS = Object.freeze(Object.keys(DEFAULT_CONFIG_SETTINGS));
 const CONFIG_STORAGE_KEY_SET = new Set(CONFIG_STORAGE_KEYS);
 
+// The Cookie banners modes an import accepts: COOKIE_BANNER_MODES in
+// agent/cookie-banner-host.js, written out so this module does not load the
+// vendored autoconsent bundle. test/run.js pins that the two lists match.
+export const CONFIG_COOKIE_BANNER_MODES = Object.freeze(['agent', 'everywhere', 'off']);
+
 const BOOLEAN_KEYS = new Set([
   'verboseMode',
+  'inPageOverlayEnabled',
   'selectionShortcutEnabled',
   AUTO_GROUP_TABS_KEY,
-  'helpImproveWebBrain',
   'screenshotFallback',
   'clarifyTimeoutSemanticsV2',
   'useSiteAdapters',
@@ -142,6 +162,7 @@ const BOOLEAN_KEYS = new Set([
   'alwaysAllowApiMutations',
   'apiMutationObserverEnabled',
   'pdfViewerEnabled',
+  'newTabEnabled',
   'webMcpEnabled',
   'openaiAskStreamingEnabled',
   'planBeforeAct',
@@ -151,6 +172,7 @@ const BOOLEAN_KEYS = new Set([
   'tracingEnabled',
   'feedbackDiagnosticsEnabled',
   'strictSecretMode',
+  'enforceActionGuards',
   'strictGuards',
   'agentAllowLocalNetwork',
   'scheduledTasksEnabled',
@@ -190,6 +212,8 @@ const NUMBER_KEYS = new Set([
   'requestTimeoutMs',
   'clarifyTimeoutSec',
   'planReviewConfidenceThreshold',
+  'maxScreenshotsPerTurn',
+  'maxImageDimension',
   'costAllowanceSessionUsd',
   'costAllowanceTotalUsd',
   USER_MEMORY_MAX_PROMPT_CHARS_KEY,
@@ -207,6 +231,8 @@ const STRING_KEYS = new Set([
   'wbLocale',
   'themeMode',
   'autoScreenshot',
+  'imageDetail',
+  'cookieBanners',
   'researchEscalationEngine',
   'planBeforeActMode',
   'planReviewMode',
@@ -252,6 +278,7 @@ function sanitizeProviders(value, { strict = false } = {}) {
       continue;
     }
     delete config.deviceGuid;
+    delete config.helpImproveWebBrain;
   }
   return providers;
 }
@@ -264,7 +291,9 @@ function validSettingValue(key, value) {
   // 'on' is Auto's name from before the option was renamed (currentSettingValue).
   if (key === 'visionMode') return ['auto', 'on', 'off'].includes(value);
   if (key === 'visionQuality') return ['economy', 'balanced', 'sharp'].includes(value);
-  if (key === 'agentIndicatorStyle') return ['circuit', 'aurora', 'scan', 'gears', 'classic'].includes(value);
+  if (key === 'imageDetail') return ['high', 'low', 'auto'].includes(value);
+  if (key === 'cookieBanners') return CONFIG_COOKIE_BANNER_MODES.includes(value);
+  if (key === 'agentIndicatorStyle') return ['random', 'circuit', 'aurora', 'scan', 'gears', 'classic', 'off'].includes(value);
   if (key === 'decisionBaseUrl') {
     if (typeof value !== 'string') return false;
     try { resolveDecisionConfig({ decisionProvider: 'local', decisionBaseUrl: value }); return true; }

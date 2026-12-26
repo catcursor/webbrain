@@ -2147,7 +2147,7 @@ for (const [label, sourcePath, manualOpen] of [
     if (state.cardSourceLabel !== 'French'
         || state.cardTarget !== 'zh'
         || state.cardTargetLabel !== 'Chinese'
-        || state.cardTargetOptionCount !== 24
+        || state.cardTargetOptionCount !== 30
         || !/Selected words near the viewport edge/.test(state.cardQuote)
         || state.cardText !== 'Mock translate answer for zh') {
       throw new Error(`Translate should show source, target, original and translation: ${JSON.stringify(state)}`);
@@ -3541,6 +3541,117 @@ test('Chrome Agent: modal auto-select ignores background/hidden clickables and k
     throw new Error(`auto-select target reference was not cleaned up: ${JSON.stringify(values.leakedTargetSlots)}`);
   }
 });
+
+// A typed label chooses the native <select> option it names, through each
+// content path that chooses one (focused and selector type_text, type_ax):
+// the exact label, a label in another case, or one option's unique part, with
+// one input and one change event. A part that fits several options ("Alex"),
+// a label no option has and a disabled option select nothing and fire no
+// event; the option already shown is a no-op.
+async function assertNativeSelectChoices(page, browserKind) {
+  const html = `<!doctype html>
+    <label for="size">Size</label><select id="size"><option value="">Choose...</option><option>Small</option>
+      <option>Medium</option><option>Large</option><option>X-Large</option><option disabled>XX-Large (sold out)</option></select>
+    <label for="to">To</label><select id="to"><option value="">Choose a contact...</option>
+      <option value="c1">Alex Kaya (test contact)</option><option value="c2">Alex Demir (test contact)</option>
+      <option value="c3">Sam Yilmaz (test contact)</option></select>
+    <label for="ship">Shipping</label><select id="ship"><option value="">Choose...</option>
+      <option value="std">Standard</option><option value="std">Standard (gift wrap)</option><option value="exp">Express</option></select>
+    <script>
+      window.selectEvents = [];
+      for (const id of ['size', 'to', 'ship']) for (const type of ['input', 'change']) {
+        document.getElementById(id).addEventListener(type, event => window.selectEvents.push(id + ':' + type + ':' + event.target.value));
+      }
+    </script>`;
+  const cases = [
+    { select: 'size', text: 'Large', value: 'Large' },
+    { select: 'size', text: 'medium', value: 'Medium' },
+    { select: 'to', text: 'Sam Yilmaz', value: 'c3' },
+    { select: 'to', text: 'c2', value: 'c2' },
+    // Options that share a value: the label names which one is chosen.
+    { select: 'ship', text: 'Standard (gift wrap)', value: 'std', label: 'Standard (gift wrap)' },
+    { select: 'ship', text: 'Standard', value: 'std', label: 'Standard' },
+    { select: 'to', text: 'Alex', error: /more than one option[\s\S]*Alex Kaya[\s\S]*Alex Demir/ },
+    { select: 'size', text: 'Purple', error: /No option matches "Purple"[\s\S]*Options: Choose\.\.\., Small/ },
+    { select: 'size', text: 'XX-Large', error: /disabled/ },
+    { select: 'size', text: 'arge', error: /more than one option/ },
+  ];
+  const paths = {
+    focused: async (select, text) => { await page.focus(`#${select}`); return call(page, 'type', { text }); },
+    selector: (select, text) => call(page, 'type', { selector: `#${select}`, text }),
+    type_ax: async (select, text) => call(page, 'type_ax', {
+      ref_id: await page.evaluate(id => window.__wb_ax_ref(document.getElementById(id)), select), text,
+    }),
+  };
+  for (const [pathName, choose] of Object.entries(paths)) {
+    for (const item of cases) {
+      await setupContentHtml(page, html, browserKind);
+      const result = await choose(item.select, item.text);
+      const state = await page.evaluate(id => ({
+        value: document.getElementById(id).value,
+        label: document.getElementById(id).selectedOptions[0]?.text,
+        events: window.selectEvents,
+      }), item.select);
+      const detail = `${browserKind} ${pathName} "${item.text}": ${JSON.stringify({ result, state })}`;
+      if (item.error) {
+        if (result?.success !== false || result.noDispatch !== true || result.dispatched === true
+            || !item.error.test(String(result.error || '')) || state.value !== '' || state.events.length) {
+          throw new Error(`a label that names no single enabled option must change nothing: ${detail}`);
+        }
+        continue;
+      }
+      if (result?.success !== true || result.verified !== true || state.value !== item.value
+          || (item.label && (state.label !== item.label || result.selectedText !== item.label))
+          || JSON.stringify(state.events) !== JSON.stringify([`${item.select}:input:${item.value}`, `${item.select}:change:${item.value}`])) {
+        throw new Error(`the named option must be chosen with one input and one change: ${detail}`);
+      }
+    }
+  }
+  // Choosing the option already shown changes nothing, on every path: no
+  // input or change, and an option that shares its value stays chosen.
+  for (const [pathName, choose] of Object.entries(paths)) {
+    for (const shown of [
+      { select: 'size', text: 'Medium', value: 'Medium' },
+      { select: 'ship', text: 'Standard (gift wrap)', value: 'std' },
+    ]) {
+      await setupContentHtml(page, html, browserKind);
+      await page.selectOption(`#${shown.select}`, { label: shown.text });
+      await page.evaluate(() => { window.selectEvents.length = 0; });
+      const same = await choose(shown.select, shown.text);
+      const after = await page.evaluate(id => ({
+        value: document.getElementById(id).value,
+        label: document.getElementById(id).selectedOptions[0]?.text,
+        events: window.selectEvents,
+      }), shown.select);
+      if (same?.success !== true || same.verified !== true || same.noop !== true || same.noDispatch !== true
+          || same.dispatched === true || same.selectedText !== shown.text
+          || after.value !== shown.value || after.label !== shown.text || after.events.length) {
+        throw new Error(`${browserKind} ${pathName} "${shown.text}": choosing the shown option must be a no-op: ${JSON.stringify({ same, after })}`);
+      }
+    }
+  }
+  // A page that sets the value again on change (a select controlled by its
+  // value) shows the first option with that value: not the one named.
+  const controlled = `<!doctype html>
+    <label for="ship">Shipping</label><select id="ship"><option value="">Choose...</option>
+      <option value="std">Standard</option><option value="std">Standard (gift wrap)</option></select>
+    <script>
+      document.getElementById('ship').addEventListener('change', event => { event.target.value = event.target.value; });
+    </script>`;
+  for (const [pathName, choose] of Object.entries(paths)) {
+    await setupContentHtml(page, controlled, browserKind);
+    const result = await choose('ship', 'Standard (gift wrap)');
+    const shownLabel = await page.evaluate(() => document.getElementById('ship').selectedOptions[0]?.text);
+    if (shownLabel !== 'Standard' || result?.verified === true || result?.selectedText !== 'Standard') {
+      throw new Error(`${browserKind} ${pathName}: a select showing another option with the same value must not verify: ${JSON.stringify({ result, shownLabel })}`);
+    }
+  }
+}
+
+test('Chrome: a typed label chooses exactly the native select option it names', page =>
+  assertNativeSelectChoices(page, 'chrome'));
+firefoxTest('Firefox: a typed label chooses exactly the native select option it names', page =>
+  assertNativeSelectChoices(page, 'firefox'));
 
 // ─── occlusion ────────────────────────────────────────────────────────────
 async function assertDockedControlsKeepScroll(page, browserKind) {

@@ -21,6 +21,8 @@ import {
   applyOpenRouterRoutingVariant,
   openRouterMuseToolOptions,
   mandatoryReasoningOptions,
+  isTextOnlyRouterModel,
+  createToolCallKeys,
 } from './provider-compatibility.js';
 import { normalizeRuntimeTraceConfig } from '../trace/runtime-config.js';
 import { canonicalizeOllamaBaseUrl } from './context-windows.js';
@@ -51,6 +53,14 @@ function sseDataPayload(line) {
   const value = normalized.slice(5);
   const payload = value.startsWith(' ') ? value.slice(1) : value;
   return payload.trim() ? payload : null;
+}
+
+// The reset in an upstream quota message ("Resets in 43h56m18s."), in ms.
+function companionResetMs(reset) {
+  const match = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/i.exec(reset || '');
+  if (!reset || !match) return null;
+  const [, hours = 0, minutes = 0, seconds = 0] = match;
+  return ((Number(hours) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000;
 }
 
 /**
@@ -146,6 +156,7 @@ export class OpenAICompatibleProvider extends BaseLLMProvider {
 
   get supportsVision() {
     const providerName = String(this.config.providerName || '').toLowerCase();
+    if (isTextOnlyRouterModel(this.config)) return false;
     if (providerName === 'ollama' && this.config.visionMode != null) {
       const mode = ['auto', 'on', 'off'].includes(this.config.visionMode)
         ? this.config.visionMode
@@ -238,8 +249,12 @@ export class OpenAICompatibleProvider extends BaseLLMProvider {
     if (providerName === 'webbrain-cloud') {
       if (this.config.deviceGuid) headers['X-WebBrain-Device-Id'] = this.config.deviceGuid;
       headers['X-WebBrain-Client'] = 'extension';
-      const helpImprove = options.helpImprove ?? (this.config.helpImproveWebBrain === false ? '0' : '1');
+      const helpImprove = options.helpImprove ?? (this.config.helpImproveWebBrain === true ? '1' : '0');
       headers['X-WebBrain-Help-Improve'] = helpImprove;
+      if (helpImprove === '1' && this.config.baseUrl === 'https://webbrain.cloud/v1'
+          && this.config._providerId === 'webbrain_cloud' && /^[a-f0-9]{32}$/.test(options.visualTrainingRunId || '')) {
+        headers['X-WebBrain-Visual-Run-Id'] = options.visualTrainingRunId;
+      }
     }
     // OpenRouter-specific headers
     if (providerName === 'openrouter') {
@@ -363,16 +378,55 @@ export class OpenAICompatibleProvider extends BaseLLMProvider {
 
   _httpError(status, body, prefix, retryAfter = null) {
     const error = this._httpStatusError(`${prefix}: ${this._formatHttpError(status, body)}`, status, retryAfter);
+    let parsed;
     try {
-      const parsed = JSON.parse(body || '{}');
+      parsed = JSON.parse(body || '{}');
       const providerCode = parsed?.error?.code;
       if (status === 402 && (this.config.providerName || '').toLowerCase() === 'webbrain-cloud') {
         error.quota = { code: providerCode, usage: parsed.usage || {},
           subscribe_url: parsed.subscribe_url || this._webbrainSubscribeUrl(),
-          upgrade_url: parsed.upgrade_url, manage_billing_url: parsed.manage_billing_url };
+          upgrade_url: parsed.upgrade_url, manage_billing_url: parsed.manage_billing_url,
+          // A free-tier 402 can also mean this browser's device id lost its
+          // subscription link (new PC, reinstalled extension, changed profile).
+          // The account page routes both cases: attach the existing subscription
+          // or start a checkout, without silently offering a duplicate payment link.
+          account_url: this._webbrainAccountUrl() };
       }
       if (typeof providerCode === 'string' && providerCode) error.code = providerCode;
     } catch { /* keep the formatted HTTP error without provider metadata */ }
+    // Error-body reads are bounded and can cut off the outer JSON. Recognize
+    // Companion's exact error prefix too, without rendering any raw payload.
+    const companionCooldown = status === 429
+      && (this.config.providerName || '').toLowerCase() === 'webbrain-companion'
+      && (error.code === 'model_cooldown'
+        || /^\s*\{\s*"error"\s*:\s*\{\s*"code"\s*:\s*"model_cooldown"\s*[,}]/.test(body || ''));
+    if (companionCooldown) {
+      error.code = 'model_cooldown';
+      let upstream;
+      try { upstream = JSON.parse(parsed?.error?.last_upstream_error || '{}'); } catch {}
+      // The nested upstream JSON may itself be escaped or truncated. Extract
+      // only known quota/reset facts, never its raw credential/provider data.
+      const detail = upstream?.error?.message || parsed?.error?.last_upstream_error || body;
+      const reset = typeof detail === 'string'
+        ? detail.match(/\bResets in ((?:\d{1,6}h)?(?:\d{1,6}m)?(?:\d{1,6}s)?)\./i)?.[1] : null;
+      const exhausted = typeof detail === 'string' && /\bIndividual quota reached\b/i.test(detail);
+      // model-retry waits out a cooldown only within its one-minute budget,
+      // so the reset decides: a quota that resets in hours fails at once and
+      // a short cooldown is retried after it ends. The longest of the
+      // Companion's reset_seconds (or Retry-After) and the upstream quota
+      // reset wins, since an earlier proxy retry cannot restore the quota. A
+      // value cut off by the bounded body read is ignored.
+      const resetSeconds = typeof parsed?.error?.reset_seconds === 'number' ? parsed.error.reset_seconds
+        : Number((body || '').match(/"reset_seconds"\s*:\s*(\d{1,9})\s*[,}]/)?.[1] ?? NaN);
+      const resets = [error.retryAfterMs, companionResetMs(reset),
+        resetSeconds >= 0 ? resetSeconds * 1000 : null].filter(Number.isFinite);
+      if (resets.length) error.retryAfterMs = Math.max(...resets);
+      const wait = reset ? ` The provider reports a reset in ${reset}.` : '';
+      error.modelUnavailableMessage = exhausted
+        ? `WebBrain Companion's selected model has reached its provider quota.${wait} Switch to another model with available quota, or wait for the quota to reset.`
+        : 'WebBrain Companion has no available credentials for the selected model. Switch to another model, or wait for the provider cooldown to end.';
+      error.message = error.modelUnavailableMessage;
+    }
     return error;
   }
 
@@ -477,7 +531,12 @@ export class OpenAICompatibleProvider extends BaseLLMProvider {
   }
 
   _supportsCurrentToolReasoningReplay() {
-    if (String(this.config.providerName || '').trim().toLowerCase() !== 'kimi') return false;
+    const providerName = String(this.config.providerName || '').trim().toLowerCase();
+    if (providerName === 'morse') {
+      // Morse requires the assistant's reasoning when sending back tool results.
+      return /^https:\/\/(?:inference|api)\.trymorse\.ai\/v1\/*$/i.test(this.baseUrl);
+    }
+    if (providerName !== 'kimi') return false;
     // K2.5 lacks cross-turn Preserved Thinking, but Kimi still requires the
     // reasoning attached to a tool call on that loop's immediate follow-up.
     return KIMI_CURRENT_TOOL_REASONING_MODELS.has(
@@ -552,6 +611,7 @@ export class OpenAICompatibleProvider extends BaseLLMProvider {
       body.tool_stream = true;
     }
     if (stream) this._addStreamUsageOptions(body);
+    this._assertImageLimit(body.messages);
     return body;
   }
 
@@ -711,11 +771,11 @@ export class OpenAICompatibleProvider extends BaseLLMProvider {
       // GPT-5 Pro only accepts high reasoning effort.
       body.reasoning.effort = 'high';
     } else if (
-      /^gpt-6\.1-sol(?:$|[-_.:])/.test(normalizedModel)
+      /^(?:gpt-6\.[12]-sol|gpt-6\.2-astra)(?:$|[-_.:])/.test(normalizedModel)
       && !['low', 'medium', 'high', 'xhigh', 'max'].includes(body.reasoning.effort)
     ) {
-      // GPT-6.1 Sol rejects `none` and `minimal`, including the compact
-      // classifier override used by plannerRequestBody.
+      // GPT-6.1/6.2 Sol and GPT-6.2 Astra reject `none` and `minimal`, including
+      // the compact classifier override used by plannerRequestBody.
       body.reasoning.effort = 'low';
     } else if (
       /^gpt-5\.(?:2|4|5)-pro(?:$|-\d{4}-\d{2}-\d{2}$)/.test(normalizedModel)
@@ -742,6 +802,7 @@ export class OpenAICompatibleProvider extends BaseLLMProvider {
       };
     }
     delete body.response_format;
+    this._assertImageLimit(body.input);
     return body;
   }
 
@@ -894,6 +955,7 @@ export class OpenAICompatibleProvider extends BaseLLMProvider {
       res = await fetchWithFallback(url, {
         method: 'POST',
         headers: this._headers(options),
+        ...(options.visualTrainingRunId ? { redirect: 'error', credentials: 'omit' } : {}),
         body: JSON.stringify(this._responsesBody(messages, options, false)),
         ...this._chatAbortOptions(options),
       });
@@ -921,6 +983,7 @@ export class OpenAICompatibleProvider extends BaseLLMProvider {
       res = await fetchWithFallback(url, {
         method: 'POST',
         headers: this._headers(options),
+        ...(options.visualTrainingRunId ? { redirect: 'error', credentials: 'omit' } : {}),
         body: JSON.stringify(this._responsesBody(messages, options, true)),
         signal: options.signal,
       });
@@ -1076,6 +1139,7 @@ export class OpenAICompatibleProvider extends BaseLLMProvider {
       res = await fetchWithFallback(url, {
         method: 'POST',
         headers: this._headers(options),
+        ...(options.visualTrainingRunId ? { redirect: 'error', credentials: 'omit' } : {}),
         body: JSON.stringify(body),
         ...this._chatAbortOptions(options),
       });
@@ -1145,6 +1209,7 @@ export class OpenAICompatibleProvider extends BaseLLMProvider {
       res = await fetchWithFallback(streamUrl, {
         method: 'POST',
         headers: this._headers(options),
+        ...(options.visualTrainingRunId ? { redirect: 'error', credentials: 'omit' } : {}),
         body: JSON.stringify(body),
         signal: options.signal,
       });
@@ -1184,6 +1249,7 @@ export class OpenAICompatibleProvider extends BaseLLMProvider {
       const keepReasoningReplay = this._reasoningReplayIdentity() !== null;
       const reasoningDetails = [];
       const replayCalls = new Map();
+      const replayCallKey = createToolCallKeys();
       const replayItems = () => openRouterReplayItems(
         { ...this.config, baseUrl: this.baseUrl, model: this.model }, reasoningDetails,
         [...replayCalls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call),
@@ -1262,7 +1328,10 @@ export class OpenAICompatibleProvider extends BaseLLMProvider {
           if (keepReasoningReplay) {
             accumulateReasoningDetails(reasoningDetails, delta?.reasoning_details);
             for (const call of delta?.tool_calls || []) {
-              if (call.id) replayCalls.set(call.index ?? 0, { id: call.id });
+              // Same keys as the agent's accumulator, so the replayed ids match its
+              // calls. Pieces without an id still count: they can open a call.
+              const key = replayCallKey(call);
+              if (call.id) replayCalls.set(key, { id: call.id });
             }
           }
           const reasoningDelta = delta?.reasoning_content || delta?.reasoning;

@@ -5,13 +5,15 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const nt = (...p) => path.join(root, 'newtab', 'src', ...p);
+const nt = (...p) => path.join(root, 'src', 'newtab', 'src', ...p);
 const load = (file) => import(pathToFileURL(file).href);
 
 const { createNamespacedStorage, NAMESPACE_PREFIX } = await load(nt('lib/storage-namespace.js'));
-const { buildHandoff, toNavigableUrl, submitTask, handoffKey, HANDOFF_PREFIX, isHandoffPending, whenClaimed, adoptPendingHandoff, pendingHandoffText } = await load(nt('features/agent/handoff.js'));
+const { buildHandoff, toNavigableUrl, submitTask, openAskChat, TAB_CHAT_PATH, HANDOFF_TARGET_PANEL, HANDOFF_TARGET_TAB_CHAT, handoffKey, HANDOFF_PREFIX, isHandoffPending, whenClaimed, adoptPendingHandoff, pendingHandoffText } = await load(nt('features/agent/handoff.js'));
 const { getTitleFromUrl } = await load(nt('utils/links/getTitleFromUrl.js'));
 const { normalizeLinkUrl } = await load(nt('utils/links/normalizeLinkUrl.js'));
+const { chatBackdropSnapshot, saveChatBackdrop, setShownBackground, CHAT_BACKDROP_KEY } = await load(nt('features/background/api/chatBackdrop.js'));
+const vm = await import('node:vm');
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -44,13 +46,93 @@ test('new tab storage is namespaced and cannot touch WebBrain keys', () => {
 test('toNavigableUrl only accepts http(s) and bare hosts', () => {
   assert.equal(toNavigableUrl('https://example.com/a'), 'https://example.com/a');
   assert.equal(toNavigableUrl('example.com'), 'https://example.com/');
-  assert.equal(toNavigableUrl('localhost:3000/x'), 'https://localhost:3000/x');
+  assert.equal(toNavigableUrl('localhost:3000/x'), 'http://localhost:3000/x', 'local hosts open over http, as from the address bar');
   assert.equal(toNavigableUrl('javascript:alert(1)'), null);
   assert.equal(toNavigableUrl('data:text/html,hi'), null);
   assert.equal(toNavigableUrl('chrome://settings'), null);
   assert.equal(toNavigableUrl('file:///etc/passwd'), null);
   assert.equal(toNavigableUrl('how do i cook rice'), null);
   assert.equal(toNavigableUrl(''), null);
+});
+
+// What a user types into the box on its own: an address opens, anything else
+// is a prompt. Names need a real top-level domain (tlds.js, from IANA).
+test('toNavigableUrl opens an address typed alone and leaves look-alike prompts', async () => {
+  for (const [input, url] of [
+    ['example.com', 'https://example.com/'],
+    ['www.example.com/path?q=1#top', 'https://www.example.com/path?q=1#top'],
+    ['mastoturk.org/home', 'https://mastoturk.org/home'],
+    ['github.io', 'https://github.io/'],
+    ['Example.COM/A', 'https://example.com/A'],
+    ['http://example.com', 'http://example.com/'],
+    ['HTTPS://example.com/x', 'https://example.com/x'],
+    ['türkiye.gov.tr', 'https://xn--trkiye-3ya.gov.tr/'],
+    ['пример.рф', 'https://xn--e1afmkfd.xn--p1ai/'],
+    ['8.8.8.8', 'https://8.8.8.8/'],
+    ['localhost', 'http://localhost/'],
+    ['localhost:5173', 'http://localhost:5173/'],
+    ['127.0.0.1:8080/api', 'http://127.0.0.1:8080/api'],
+    ['192.168.1.1', 'http://192.168.1.1/'],
+    ['[::1]:3000', 'http://[::1]:3000/'],
+    ['printer.local', 'http://printer.local/'],
+    ['app.test:8000/x', 'http://app.test:8000/x'],
+  ]) {
+    assert.equal(toNavigableUrl(input), url, input);
+  }
+  for (const input of [
+    'node.js', 'next.js', 'notes.txt', 'config.yaml', 'package.json', 'index.html',
+    'summarize example.com', 'what is example.com?', 'open example.com',
+    'john@example.com', 'example.com@evil.com', 'mailto:a@b.com', 'ftp://example.com',
+    '1.2.30', '3.14', 'v2.0', 'e.g.', 'example', 'example.com.', '999.1.1.1', 'localhost:99999',
+  ]) {
+    assert.equal(toNavigableUrl(input), null, input);
+  }
+  const { TLDS, TLDS_VERSION } = await load(nt('features/agent/tlds.js'));
+  assert.match(TLDS_VERSION, /^\d{10}$/);
+  assert.ok(TLDS.size > 1000, 'the whole IANA list');
+  assert.ok([...TLDS].every((tld) => /^(?:[a-z]{2,63}|xn--[a-z0-9-]+)$/.test(tld)), 'lower-case ASCII and punycode, as URL#hostname gives them');
+});
+
+// A bracketed IPv6 address needs no top-level domain. Like IPv4, a public one
+// opens over https and this computer or the local network over http.
+test('toNavigableUrl opens a bracketed IPv6 address typed alone', () => {
+  for (const [input, url] of [
+    ['[2001:db8::1]', 'https://[2001:db8::1]/'],
+    ['[2606:4700:4700::1111]/dns-query?x=1', 'https://[2606:4700:4700::1111]/dns-query?x=1'],
+    ['[2001:DB8:0:0:0:0:0:1]:8443', 'https://[2001:db8::1]:8443/'],
+    ['[::ffff:8.8.8.8]', 'https://[::ffff:808:808]/'],
+    ['[fec0::1]', 'https://[fec0::1]/'],
+    ['[fbff::1]', 'https://[fbff::1]/'],
+    ['[::1]', 'http://[::1]/'],
+    ['[::]:8000', 'http://[::]:8000/'],
+    ['[fe80::1]:8080', 'http://[fe80::1]:8080/'],
+    ['[FE80::1]', 'http://[fe80::1]/'],
+    ['[febf::1]', 'http://[febf::1]/'],
+    ['[fe80::]', 'http://[fe80::]/'],
+    ['[fc00::1]', 'http://[fc00::1]/'],
+    ['[fd12:3456::7]/admin', 'http://[fd12:3456::7]/admin'],
+    ['[::ffff:127.0.0.1]:3000', 'http://[::ffff:7f00:1]:3000/'],
+    ['[::ffff:192.168.1.1]', 'http://[::ffff:c0a8:101]/'],
+  ]) {
+    assert.equal(toNavigableUrl(input), url, input);
+  }
+  for (const input of [
+    '[1::2::3]', '[12345::1]', '[dead:beef]', '[gg::1]', '[1]', '[::1', '[::1]x',
+    '[fe80::1%eth0]', '[::1]:99999', '[2001:db8::1] is down?',
+  ]) {
+    assert.equal(toNavigableUrl(input), null, input);
+  }
+});
+
+test('the task box opens a typed address in every mode instead of handing it to WebBrain', () => {
+  const src = readFileSync(nt('features/agent/TaskBox.jsx'), 'utf8');
+  const submit = src.slice(src.indexOf('const onSubmit'), src.indexOf('return (\n'));
+  const check = submit.indexOf('const address = toNavigableUrl(value);');
+  assert.ok(check > 0, 'onSubmit checks for an address');
+  assert.match(submit, /if \(address\) \{\s*window\.location\.assign\(address\);\s*return;\s*\}/);
+  for (const later of ["if (mode === 'search')", 'const handOver =']) {
+    assert.ok(submit.indexOf(later) > check, `the address check comes before ${later}`);
+  }
 });
 
 test('buildHandoff clamps text and defaults to ask', () => {
@@ -79,6 +161,273 @@ test('submitTask stores the task, opens the panel from the same tick, then annou
   await p;
   assert.deepEqual(calls.at(-1)[1], { type: 'WB_NEWTAB_PANEL_OPENED', tabId: 42 });
   await assert.rejects(() => submitTask({ text: 'x', mode: 'ask' }, api, null));
+});
+
+test('Ask stores the task for this tab, then turns the tab into the full-page chat', async () => {
+  const calls = [];
+  const api = {
+    storage: { local: { set: async (v) => { calls.push(['set', v]); }, get: async () => ({}) } },
+    runtime: { getURL: (p) => `chrome-extension://wb/${p}` },
+  };
+  await openAskChat({ text: 'what is a murshid?' }, api, { id: 31 }, (url) => calls.push(['navigate', url]));
+  assert.deepEqual(calls.map((c) => c[0]), ['set', 'navigate'], 'the task is stored before the page is left');
+  const record = calls[0][1][handoffKey(31)];
+  assert.equal(record.mode, 'ask');
+  assert.equal(record.tabId, 31);
+  assert.equal(record.text, 'what is a murshid?');
+  assert.equal(calls[1][1], 'chrome-extension://wb/src/ui/sidepanel.html?mode=ask&standalone=true&tab=1');
+  // No side panel is involved: nothing asks to open one or announces one.
+  assert.equal(api.sidePanel, undefined);
+  await assert.rejects(() => openAskChat({ text: 'x' }, api, null, () => {}));
+});
+
+test('Ask that cannot store its task stays on the new tab and unlocks', async () => {
+  let navigated = false;
+  const api = {
+    storage: { local: { set: async () => { throw new Error('quota'); } } },
+    runtime: { getURL: (p) => p },
+  };
+  await assert.rejects(() => openAskChat({ text: 'x' }, api, { id: 32 }, () => { navigated = true; }), /quota/);
+  assert.equal(navigated, false);
+  assert.equal(isHandoffPending(32), false);
+});
+
+test('the full-page chat path is the one the side panel page treats as a tab chat', () => {
+  const params = new URL(`chrome-extension://wb/${TAB_CHAT_PATH}`).searchParams;
+  assert.equal(params.get('standalone'), 'true');
+  assert.equal(params.get('tab'), '1');
+  assert.equal(params.get('mode'), 'ask');
+  for (const browserDir of ['chrome', 'firefox']) {
+    const src = readFileSync(path.join(root, 'src', browserDir, 'src', 'ui', 'sidepanel.js'), 'utf8');
+    assert.match(src, /const isTabChat = isStandaloneWindow && _btwParams\.get\('tab'\) === '1';/, browserDir);
+    // Bound to its own tab, never retargeted by tab switches.
+    assert.match(src, /const ownTab = isTabChat \? await (chrome|browser)\.tabs\.getCurrent\(\)/, browserDir);
+    assert.match(src, /const windowScope = isBtwWindow \|\| isTabChat \? null : createSidePanelWindowScope\(/, browserDir);
+  }
+  // On Chrome it must not report itself as the window's side panel either.
+  const chromeSrc = readFileSync(path.join(root, 'src', 'chrome', 'src', 'ui', 'sidepanel.js'), 'utf8');
+  assert.match(chromeSrc, /const presenceReportedEarly = !isBtwWindow && !isTabChat && initialWindowId != null;/);
+  assert.match(chromeSrc, /if \(!isBtwWindow && !isTabChat && !presenceReportedEarly\)/);
+});
+
+test('the task box sends Ask to the full-page chat and Act to the side panel', () => {
+  const src = readFileSync(nt('features/agent/TaskBox.jsx'), 'utf8');
+  assert.match(src, /const handOver = mode === 'ask' \? openAskChat : submitTask;/);
+});
+
+// ---- The full-page chat keeps the new tab's background ----
+
+const NEWTAB_BASE = 'chrome-extension://wb/newtab/index.html';
+
+test('the chat backdrop describes the background on screen and never copies an upload', () => {
+  const snap = (data, settings = {}) => chatBackdropSnapshot(data, { storage: memoryStorage(settings), base: NEWTAB_BASE });
+  // A bundled photo, with the new tab's effects.
+  assert.deepEqual(
+    snap({ url: 'src/assets/offline-images/3.webp', photoInfo: { offline: true } },
+      { blur: '6', brightness: '70', backgroundFilter: 'sepia', backgroundFilterAmount: '40' }),
+    { v: 1, image: 'chrome-extension://wb/newtab/src/assets/offline-images/3.webp', blur: 6, brightness: 70, filter: 'sepia', filterAmount: 40 },
+  );
+  assert.deepEqual(snap({ url: 'https://example.com/a.jpg', photoInfo: { colour: '#123456' } }),
+    { v: 1, image: 'https://example.com/a.jpg', colour: '#123456', blur: 0, brightness: 100 });
+  // Out-of-range numbers are bounded and an unknown filter is dropped.
+  assert.deepEqual(snap({ url: 'https://example.com/a.jpg', photoInfo: {} }, { blur: '500', brightness: '-3', backgroundFilter: 'hue-rotate' }),
+    { v: 1, image: 'https://example.com/a.jpg', blur: 100, brightness: 0 });
+  // An upload goes by its id in the new tab's database; the picture itself stays behind.
+  const upload = snap({ url: 'data:image/png;base64,AAAA', photoInfo: { customId: 7 } });
+  assert.deepEqual(upload, { v: 1, customId: 7, blur: 0, brightness: 100 });
+  assert.equal(snap({ url: 'data:image/png;base64,AAAA', photoInfo: {} }), null, 'an inline picture without an id is not copied');
+  assert.equal(snap({ url: 'blob:chrome-extension://wb/1', photoInfo: {} }), null, 'a blob address dies with the new tab');
+  // Colours and gradients go as their CSS value, never anything that loads something. The new
+  // tab's effect overlay covers them too, so their effects go along.
+  assert.deepEqual(snap({ url: '', style: 'background: rgb(10, 120, 90)' }), { v: 1, background: 'rgb(10, 120, 90)', blur: 0, brightness: 100 });
+  assert.deepEqual(snap({ url: '', style: 'background:linear-gradient(to right, #abcdef, #123456);' }, { brightness: '30', backgroundFilter: 'invert', backgroundFilterAmount: '100' }),
+    { v: 1, background: 'linear-gradient(to right, #abcdef, #123456)', blur: 0, brightness: 30, filter: 'invert', filterAmount: 100 });
+  assert.equal(snap({ url: '', style: 'background: url(https://example.com/x.png)' }), null);
+  // Nothing to carry over.
+  assert.equal(snap({ url: 'https://example.com/v.mp4', video: true, photoInfo: {} }), null, 'videos are not carried over');
+  assert.equal(snap({ url: 'https://example.com/a.jpg', photoInfo: {} }, { background: 'false' }), null, 'backgrounds turned off');
+  assert.equal(snap({ url: '', style: '' }), null);
+  assert.equal(snap(null), null);
+});
+
+test('the new tab remembers what it shows, and uploads carry their id', () => {
+  setShownBackground({ url: 'https://example.com/b.jpg', photoInfo: {} });
+  assert.equal(chatBackdropSnapshot(undefined, { storage: memoryStorage(), base: NEWTAB_BASE }).image, 'https://example.com/b.jpg');
+  setShownBackground(null);
+  assert.equal(chatBackdropSnapshot(undefined, { storage: memoryStorage(), base: NEWTAB_BASE }), null);
+  const background = readFileSync(nt('features/background/Background.jsx'), 'utf8');
+  assert.match(background, /useEffect\(\(\) => setShownBackground\(backgroundData\), \[backgroundData\]\);/);
+  const loader = readFileSync(nt('features/background/api/backgroundLoader.js'), 'utf8');
+  assert.match(loader, /photoInfo: \{[\s\S]*?\{ customId: selected\.id \}[\s\S]*?\}/, 'custom backgrounds keep their database id');
+});
+
+test('saving the chat backdrop writes this tab\'s copy and never throws', () => {
+  const session = memoryStorage();
+  assert.equal(saveChatBackdrop(session, { v: 1, background: 'red' }), true);
+  assert.deepEqual(JSON.parse(session.getItem(CHAT_BACKDROP_KEY)), { v: 1, background: 'red' });
+  assert.equal(saveChatBackdrop(session, null), false);
+  assert.equal(session.getItem(CHAT_BACKDROP_KEY), null, 'nothing to carry over clears an older one');
+  assert.equal(saveChatBackdrop({ setItem() { throw new Error('quota'); }, removeItem() {} }, { v: 1 }), false);
+  assert.equal(saveChatBackdrop(undefined, { v: 1 }), false);
+});
+
+test('Ask leaves the backdrop for the chat right before it navigates', async () => {
+  const calls = [];
+  const api = {
+    storage: { local: { set: async () => { calls.push('set'); }, get: async () => ({}) } },
+    runtime: { getURL: (p) => p },
+  };
+  await openAskChat({ text: 'q' }, api, { id: 61 }, () => calls.push('navigate'), () => calls.push('backdrop'));
+  assert.deepEqual(calls, ['set', 'backdrop', 'navigate']);
+  // It is cosmetic: failing to save it never stops the hand-off.
+  let navigated = false;
+  await openAskChat({ text: 'q' }, api, { id: 62 }, () => { navigated = true; }, () => { throw new Error('blocked'); });
+  assert.equal(navigated, true);
+  // A task that could not be stored leaves no backdrop behind either.
+  let remembered = false;
+  const failing = { storage: { local: { set: async () => { throw new Error('quota'); } } }, runtime: { getURL: (p) => p } };
+  await assert.rejects(() => openAskChat({ text: 'q' }, failing, { id: 63 }, () => {}, () => { remembered = true; }));
+  assert.equal(remembered, false);
+});
+
+function fakeIdb({ listed = true, record = () => undefined } = {}) {
+  const opened = [];
+  return {
+    opened,
+    databases: async () => (listed ? [{ name: 'MueCustomBackgrounds' }] : []),
+    open(name) {
+      opened.push(name);
+      const request = {};
+      setTimeout(() => {
+        request.result = {
+          objectStoreNames: { contains: (store) => store === 'backgrounds' },
+          close() {},
+          transaction: () => ({
+            objectStore: () => ({
+              get(id) {
+                const get = {};
+                setTimeout(() => { get.result = record(id); get.onsuccess?.(); }, 0);
+                return get;
+              },
+            }),
+          }),
+        };
+        request.onsuccess?.();
+      }, 0);
+      return request;
+    },
+  };
+}
+
+function runChatBackdrop(browserDir, { search = '?mode=ask&standalone=true&tab=1', stored, supports = () => true, indexedDB } = {}) {
+  const src = readFileSync(path.join(root, 'src', browserDir, 'src', 'ui', 'tab-chat-backdrop.js'), 'utf8');
+  const attrs = new Map();
+  const props = new Map();
+  const seed = stored === undefined ? {} : { [CHAT_BACKDROP_KEY]: typeof stored === 'string' ? stored : JSON.stringify(stored) };
+  vm.runInNewContext(src, {
+    document: { documentElement: { setAttribute: (k, v) => attrs.set(k, String(v)), style: { setProperty: (k, v) => props.set(k, String(v)) } } },
+    window: { location: { search, origin: 'chrome-extension://wb' }, sessionStorage: memoryStorage(seed) },
+    URL,
+    URLSearchParams,
+    CSS: { supports },
+    indexedDB,
+    setTimeout,
+  });
+  return { attrs, props };
+}
+
+test('the full-page chat paints the new tab background it is given, and checks it first', async () => {
+  for (const browserDir of ['chrome', 'firefox']) {
+    const bundled = 'chrome-extension://wb/newtab/src/assets/offline-images/3.webp';
+    let { attrs, props } = runChatBackdrop(browserDir, {
+      stored: { v: 1, image: bundled, colour: '#123456', blur: 6, brightness: 70, filter: 'sepia', filterAmount: 40 },
+    });
+    assert.equal(attrs.get('data-tab-chat'), 'true', browserDir);
+    assert.equal(attrs.get('data-tab-chat-backdrop'), 'image', browserDir);
+    assert.equal(props.get('--tab-chat-backdrop-image'), `url("${bundled}")`, browserDir);
+    assert.equal(props.get('--tab-chat-backdrop-colour'), '#123456', browserDir);
+    // The new tab's order: blur and the effect first, then darkened (brightness last). With
+    // brightness 0 and invert the new tab is black, and so must the chat be.
+    assert.equal(props.get('--tab-chat-backdrop-filter'), 'blur(6px) sepia(40%) brightness(70%)', browserDir);
+    assert.equal(props.get('--tab-chat-backdrop-bleed'), '-12px', browserDir);
+    ({ props } = runChatBackdrop(browserDir, { stored: { v: 1, image: bundled, brightness: 0, filter: 'invert', filterAmount: 100 } }));
+    assert.equal(props.get('--tab-chat-backdrop-filter'), 'invert(100%) brightness(0%)', browserDir);
+
+    ({ props } = runChatBackdrop(browserDir, { stored: { v: 1, image: 'https://example.com/a.jpg', blur: 999, brightness: -5, filter: 'url(x)' } }));
+    assert.equal(props.get('--tab-chat-backdrop-filter'), 'blur(100px) brightness(0%)', `${browserDir}: numbers are bounded, unknown filters dropped`);
+    ({ props } = runChatBackdrop(browserDir, { stored: { v: 1, image: 'https://example.com/a.jpg' } }));
+    assert.equal(props.get('--tab-chat-backdrop-filter'), 'none', browserDir);
+
+    ({ attrs, props } = runChatBackdrop(browserDir, { stored: { v: 1, background: 'linear-gradient(to right, #abcdef, #123456)' } }));
+    assert.equal(attrs.get('data-tab-chat-backdrop'), 'colour', browserDir);
+    assert.equal(props.get('--tab-chat-backdrop-background'), 'linear-gradient(to right, #abcdef, #123456)', browserDir);
+    assert.equal(props.get('--tab-chat-backdrop-filter'), 'none', browserDir);
+    ({ attrs, props } = runChatBackdrop(browserDir, { stored: { v: 1, background: 'rgb(10, 120, 90)', brightness: 30, filter: 'grayscale', filterAmount: 50 } }));
+    assert.equal(attrs.get('data-tab-chat-backdrop'), 'colour', browserDir);
+    assert.equal(props.get('--tab-chat-backdrop-filter'), 'grayscale(50%) brightness(30%)', `${browserDir}: colours keep their effects`);
+
+    // Anything else leaves the column on its plain surround.
+    for (const stored of [
+      { v: 1, image: 'javascript:alert(1)' },
+      { v: 1, image: 'file:///C:/secret.jpg' },
+      { v: 1, image: 'chrome-extension://other/x.webp' },
+      { v: 1, image: 'data:image/png;base64,AAAA' },
+      { v: 1, background: 'url(https://example.com/x.png)' },
+      { v: 1, background: 'red'.padEnd(400, ' ') },
+      { v: 2, image: bundled },
+      '{not json',
+      undefined,
+    ]) {
+      ({ attrs } = runChatBackdrop(browserDir, { stored }));
+      assert.equal(attrs.get('data-tab-chat'), 'true', `${browserDir}: ${JSON.stringify(stored)}`);
+      assert.equal(attrs.has('data-tab-chat-backdrop'), false, `${browserDir}: ${JSON.stringify(stored)}`);
+    }
+    ({ attrs } = runChatBackdrop(browserDir, { stored: { v: 1, background: 'nonsense' }, supports: () => false }));
+    assert.equal(attrs.has('data-tab-chat-backdrop'), false, `${browserDir}: a value the browser rejects is not used`);
+
+    // Only the full-page chat: the side panel and the standalone window keep their layout.
+    for (const search of ['', '?mode=ask&standalone=true', '?tab=1']) {
+      ({ attrs } = runChatBackdrop(browserDir, { search, stored: { v: 1, image: bundled } }));
+      assert.equal(attrs.size, 0, `${browserDir}: ${search || 'side panel'}`);
+    }
+
+    // An upload is read from the new tab's own database, by id.
+    const idb = fakeIdb({ record: (id) => (id === 4 ? { url: 'data:image/png;base64,AAAA' } : undefined) });
+    ({ attrs, props } = runChatBackdrop(browserDir, { stored: { v: 1, customId: 4 }, indexedDB: idb }));
+    for (let i = 0; i < 5; i += 1) await flush();
+    assert.equal(attrs.get('data-tab-chat-backdrop'), 'image', browserDir);
+    assert.equal(props.get('--tab-chat-backdrop-image'), 'url("data:image/png;base64,AAAA")', browserDir);
+    // ... but never opened when it does not exist (opening would create an empty one the new tab could not use).
+    const missing = fakeIdb({ listed: false });
+    ({ attrs } = runChatBackdrop(browserDir, { stored: { v: 1, customId: 4 }, indexedDB: missing }));
+    for (let i = 0; i < 5; i += 1) await flush();
+    assert.deepEqual(missing.opened, [], browserDir);
+    assert.equal(attrs.has('data-tab-chat-backdrop'), false, browserDir);
+    // A record that is not a picture is ignored.
+    const odd = fakeIdb({ record: () => ({ url: 'javascript:alert(1)' }) });
+    ({ attrs } = runChatBackdrop(browserDir, { stored: { v: 1, customId: 4 }, indexedDB: odd }));
+    for (let i = 0; i < 5; i += 1) await flush();
+    assert.equal(attrs.has('data-tab-chat-backdrop'), false, browserDir);
+  }
+});
+
+test('the chat backdrop script is loaded before first paint and matches the new tab', () => {
+  const read = (browserDir, ...p) => readFileSync(path.join(root, 'src', browserDir, ...p), 'utf8');
+  const script = read('chrome', 'src', 'ui', 'tab-chat-backdrop.js');
+  assert.equal(read('firefox', 'src', 'ui', 'tab-chat-backdrop.js'), script, 'Chrome and Firefox copies are identical');
+  assert.match(script, new RegExp(`var KEY = '${CHAT_BACKDROP_KEY}';`), 'the chat reads the key the new tab writes');
+  const effects = readFileSync(nt('features/background/options/optionTypes/backgroundImageEffects.js'), 'utf8');
+  const offered = [...effects.matchAll(/value: '([a-z-]+)'/g)].map((m) => m[1]).filter((v) => v !== 'none');
+  assert.deepEqual(JSON.parse(/var FILTERS = (\[[^\]]*\])/.exec(script)[1].replace(/'/g, '"')), offered, 'every new tab filter is understood');
+  for (const browserDir of ['chrome', 'firefox']) {
+    const html = read(browserDir, 'src', 'ui', 'sidepanel.html');
+    assert.match(html, /<script src="theme-bootstrap\.js"><\/script>[\s\S]*?<script src="tab-chat-backdrop\.js"><\/script>[\s\S]*?<link rel="stylesheet" href="\.\.\/\.\.\/styles\/sidepanel\.css">/, browserDir);
+    const css = read(browserDir, 'styles', 'sidepanel.css');
+    assert.match(css, /html\[data-tab-chat="true"\] body \{[^}]*max-width: 880px;[^}]*margin-inline: auto;/, browserDir);
+    assert.match(css, /html\[data-tab-chat-backdrop\]::before \{[^}]*position: fixed;[^}]*z-index: -1;[^}]*filter: var\(--tab-chat-backdrop-filter, none\);/, `${browserDir}: effects apply to every backdrop kind`);
+    // The surround needs its own background, or the column's would spread to the whole page.
+    assert.match(css, /html\[data-tab-chat="true"\] \{[^}]*background:/, browserDir);
+  }
 });
 
 function failingApi({ open, withSidePanel = true } = {}) {
@@ -320,7 +669,7 @@ for (const browser of ['chrome', 'firefox']) {
 
   async function harness({
     tabId = 3, processing = false, blocked = false, records, record, visible = true,
-    start = true, sendResult, clock,
+    start = true, sendResult, clock, receiver,
   }) {
     const seed = records ?? (record ? { [newtabHandoffKey(record.tabId)]: record } : {});
     const store = start ? {} : { ...seed };
@@ -349,6 +698,7 @@ for (const browser of ['chrome', 'firefox']) {
         return undefined;
       },
       now: () => state.time,
+      ...(receiver ? { receiver } : {}),
     });
     // A started panel with nothing waiting; the record then "arrives".
     if (start) {
@@ -1235,6 +1585,68 @@ for (const browser of ['chrome', 'firefox']) {
     assert.equal(h.log.sent.length, 1);
   });
 
+  test(`${browser}: a side panel open beside the new tab leaves the full-page chat's Ask alone`, async () => {
+    const forChat = rec({ text: 'what is a murshid', target: 'tab-chat' });
+    // The panel (default receiver) sees the record arrive for its tab but must not take it.
+    const panel = await harness({ record: forChat });
+    assert.equal(await panel.handoff.consume(), false);
+    assert.deepEqual(panel.log.sent, []);
+    assert.equal(panel.input.value, '', 'the panel composer must stay untouched');
+    assert.deepEqual(panel.store[KEY], forChat, 'the record must be left exactly as written');
+    // The full-page chat that loads in the tab then claims and sends it.
+    const chat = await harness({ record: forChat, receiver: 'tab-chat' });
+    assert.equal(await chat.handoff.consume(), true);
+    assert.deepEqual(chat.log.sent, [{ __mode: 'ask' }]);
+    assert.equal(chat.log.value, 'what is a murshid');
+    assert.equal(KEY in chat.store, false);
+  });
+
+  test(`${browser}: the full-page chat never takes a side panel record`, async () => {
+    for (const record of [rec({ mode: 'act', text: 'book a table' }), rec({ target: 'panel' }), rec({ target: 'something-else' })]) {
+      const chat = await harness({ record, receiver: 'tab-chat' });
+      assert.equal(await chat.handoff.consume(), false, `took ${JSON.stringify(record)}`);
+      assert.deepEqual(chat.log.sent, []);
+      assert.equal(KEY in chat.store, true);
+    }
+    // A record from an older new tab has no target and is the panel's.
+    const legacy = await harness({ record: rec() });
+    assert.equal(await legacy.handoff.consume(), true);
+  });
+
+  test(`${browser}: a receiver takes its own task from the retry slot and skips the other's`, async () => {
+    const retryKey = newtabHandoffRetryKey(3);
+    const theirs = rec({ id: 'chat-1', text: 'for the chat', target: 'tab-chat' });
+    const mine = rec({ id: 'panel-1', text: 'for the panel' });
+    const store = { [retryKey]: [theirs, mine] };
+    const input = { value: '', dispatchEvent() {}, focus() {} };
+    const sent = [];
+    const handoff = createNewtabHandoff({
+      storage: {
+        get: async (k) => (k in store ? { [k]: store[k] } : {}),
+        set: async (v) => { Object.assign(store, v); },
+        remove: async (k) => { delete store[k]; },
+      },
+      getCurrentTabId: () => 3,
+      getIsProcessing: () => false,
+      getInputEl: () => input,
+      autoResizeInput() {},
+      setMode() {},
+      sendMessage: async () => { sent.push(input.value); input.value = ''; },
+      now: () => 100_000,
+    });
+    assert.equal(await handoff.start(), true);
+    assert.deepEqual(sent, ['for the panel']);
+    assert.deepEqual(store[retryKey], [theirs], 'the full-page chat task must stay queued for it');
+  });
+
+  test(`${browser}: normalised records keep their receiver`, () => {
+    const now = 1_000_000;
+    const ok = { id: 'a', tabId: 3, text: 'hi', mode: 'ask', createdAt: now - 1000 };
+    assert.equal(normalizeNewtabHandoff(ok, now).target, 'panel');
+    assert.equal(normalizeNewtabHandoff({ ...ok, target: 'tab-chat' }, now).target, 'tab-chat');
+    assert.equal(normalizeNewtabHandoff({ ...ok, target: 'elsewhere' }, now).target, 'panel');
+  });
+
   test(`${browser}: Act is sent immediately, in Act mode, like Ask`, async () => {
     const h = await harness({ record: rec({ mode: 'act', text: 'book a table' }) });
     assert.equal(await h.handoff.consume(), true);
@@ -1503,6 +1915,29 @@ test('new tab and side panel agree on the hand-off key', async () => {
   }
 });
 
+test('new tab and receivers agree on who each record is for', async () => {
+  const { NEWTAB_HANDOFF_TARGET_PANEL, NEWTAB_HANDOFF_TARGET_TAB_CHAT } =
+    await load(path.join(root, 'src/chrome/src/ui/newtab-handoff.js'));
+  assert.equal(HANDOFF_TARGET_PANEL, NEWTAB_HANDOFF_TARGET_PANEL);
+  assert.equal(HANDOFF_TARGET_TAB_CHAT, NEWTAB_HANDOFF_TARGET_TAB_CHAT);
+  assert.equal(buildHandoff({ text: 'a', mode: 'act', tabId: 1 }).target, NEWTAB_HANDOFF_TARGET_PANEL);
+  // Ask is addressed to the full-page chat; Act (submitTask) to the panel.
+  const writes = [];
+  const api = {
+    storage: { local: { set: async (v) => { writes.push(Object.values(v)[0]); }, get: async () => ({}) } },
+    runtime: { getURL: (p) => p, sendMessage: async () => {} },
+    sidePanel: { setOptions: async () => {}, open: async () => {} },
+  };
+  await openAskChat({ text: 'ask' }, api, { id: 51 }, () => {});
+  await submitTask({ text: 'act', mode: 'act' }, api, { id: 52 });
+  assert.deepEqual(writes.map((w) => w.target), [NEWTAB_HANDOFF_TARGET_TAB_CHAT, NEWTAB_HANDOFF_TARGET_PANEL]);
+  // Each side panel page names its role.
+  for (const b of ['chrome', 'firefox']) {
+    const panel = readFileSync(path.join(root, 'src', b, 'src/ui/sidepanel.js'), 'utf8');
+    assert.match(panel, /receiver: isTabChat \? NEWTAB_HANDOFF_TARGET_TAB_CHAT : NEWTAB_HANDOFF_TARGET_PANEL,/, b);
+  }
+});
+
 test('both extensions ship an identical handoff module', () => {
   const a = readFileSync(path.join(root, 'src/chrome/src/ui/newtab-handoff.js'), 'utf8');
   const b = readFileSync(path.join(root, 'src/firefox/src/ui/newtab-handoff.js'), 'utf8');
@@ -1520,7 +1955,7 @@ test('built new tab is identical in both extensions and calls no external host',
 test('every WebBrain locale has every new tab string', async (t) => {
   let esbuild;
   try {
-    esbuild = await import(pathToFileURL(path.join(root, 'newtab/node_modules/esbuild/lib/main.js')).href);
+    esbuild = await import(pathToFileURL(path.join(root, 'src/newtab/node_modules/esbuild/lib/main.js')).href);
   } catch {
     return t.skip('newtab dependencies are not installed');
   }
@@ -1548,7 +1983,7 @@ test('every WebBrain locale has every new tab string', async (t) => {
 test('first run on an empty store writes the defaults instead of throwing', async (t) => {
   let esbuild;
   try {
-    esbuild = await import(pathToFileURL(path.join(root, 'newtab/node_modules/esbuild/lib/main.js')).href);
+    esbuild = await import(pathToFileURL(path.join(root, 'src/newtab/node_modules/esbuild/lib/main.js')).href);
   } catch {
     return t.skip('newtab dependencies are not installed');
   }
@@ -1721,7 +2156,8 @@ for (const browserName of ['chrome', 'firefox']) {
       pathToFileURL(path.join(root, 'src', browserName, 'src/agent/bot-memory.js')).href
     );
     const base = browserName === 'chrome' ? 'chrome-extension://abc123/' : 'moz-extension://uuid-1/';
-    const api = { runtime: { getURL: (p) => base + p } };
+    const manifest = JSON.parse(readFileSync(path.join(root, 'src', browserName, 'manifest.json'), 'utf8'));
+    const api = { runtime: { getURL: (p) => base + p, getManifest: () => manifest } };
     const prev = { chrome: globalThis.chrome, browser: globalThis.browser };
     globalThis.chrome = api;
     globalThis.browser = api;
@@ -1736,6 +2172,8 @@ for (const browserName of ['chrome', 'firefox']) {
       assert.equal(await check(`${base}src/ui/history.html`), false); // other extension pages: no
       assert.equal(await check('chrome-extension://evil/newtab/index.html'), browserName === 'chrome' ? false : false);
       assert.equal(await check('https://example.com/newtab/index.html'), false);
+      delete manifest.chrome_url_overrides;
+      assert.equal(await check(`${base}newtab/index.html`), false, 'Safari has no new tab override');
     } finally {
       globalThis.chrome = prev.chrome;
       globalThis.browser = prev.browser;
@@ -2012,7 +2450,7 @@ test('round-24: filters follow the background, backups record an empty gallery, 
 test('importSettings restores uploaded backgrounds atomically and rolls back on failure', async (t) => {
   let esbuild;
   try {
-    esbuild = await import(pathToFileURL(path.join(root, 'newtab/node_modules/esbuild/lib/main.js')).href);
+    esbuild = await import(pathToFileURL(path.join(root, 'src/newtab/node_modules/esbuild/lib/main.js')).href);
   } catch {
     return t.skip('newtab dependencies are not installed');
   }
@@ -2490,7 +2928,7 @@ test('round-64: a failed gallery write reaches the batch uploader instead of cou
 
 test('round-69: the documented hold budget matches the constants', async () => {
   const { NEWTAB_HANDOFF_SEND_RETRY_MS: every, NEWTAB_HANDOFF_SEND_HOLD_MAX_RETRIES: max } =
-    await import(path.join(root, 'src/chrome/src/ui/newtab-handoff.js'));
+    await load(path.join(root, 'src/chrome/src/ui/newtab-handoff.js'));
   assert.equal((every * max) / 1000, 15);
   assert.match(readFileSync(path.join(root, 'docs/newtab.md'), 'utf8'), /retried every 150 ms, for up to about 15 s/);
 });
@@ -2527,7 +2965,7 @@ test('round-73: icon-only buttons have an accessible name', () => {
 test('round-74: gallery writes resolve only once the IndexedDB transaction has committed', async (t) => {
   let esbuild;
   try {
-    esbuild = await import(pathToFileURL(path.join(root, 'newtab/node_modules/esbuild/lib/main.js')).href);
+    esbuild = await import(pathToFileURL(path.join(root, 'src/newtab/node_modules/esbuild/lib/main.js')).href);
   } catch {
     return t.skip('newtab dependencies are not installed');
   }
@@ -2639,7 +3077,7 @@ test('round-78: Act handoffs use the panel eligibility check; file inputs are cl
 test('round-80: a new background replaces the photo metadata; custom CSS and font are inserted as text', async (t) => {
   let esbuild;
   try {
-    esbuild = await import(pathToFileURL(path.join(root, 'newtab/node_modules/esbuild/lib/main.js')).href);
+    esbuild = await import(pathToFileURL(path.join(root, 'src/newtab/node_modules/esbuild/lib/main.js')).href);
   } catch {
     return t.skip('newtab dependencies are not installed');
   }
@@ -2738,7 +3176,7 @@ test('round-85: inactive settings are inert, dialogs hide the page from assistiv
 test('opt-in: the new tab hands the tab to the browser unless newTabEnabled is true', async (t) => {
   let esbuild;
   try {
-    esbuild = await import(pathToFileURL(path.join(root, 'newtab/node_modules/esbuild/lib/main.js')).href);
+    esbuild = await import(pathToFileURL(path.join(root, 'src/newtab/node_modules/esbuild/lib/main.js')).href);
   } catch {
     return t.skip('newtab dependencies are not installed');
   }
@@ -2769,15 +3207,17 @@ test('opt-in: the new tab hands the tab to the browser unless newTabEnabled is t
   const on = chromeEnv({ stored: { newTabEnabled: true } });
   assert.equal(await gate.shouldShowWebBrainNewTab(on.env), true);
   assert.deepEqual(on.calls.filter((c) => c[0] === 'update'), []);
-  // Edge does not serve chrome://new-tab-page/, so it gets its own fallback (by brand or by UA)
+  // Edge cannot be handed back to its own new tab: chrome-search://local-ntp is blocked
+  // (ERR_BLOCKED_BY_CLIENT) and edge://newtab re-triggers this override. So, like Firefox,
+  // the gate never redirects on Edge and the page is always shown (by brand or by UA).
   for (const navigator of [
     { userAgentData: { brands: [{ brand: 'Chromium' }, { brand: 'Microsoft Edge' }] }, userAgent: 'x' },
     { userAgent: 'Mozilla/5.0 AppleWebKit/537.36 Chrome/141.0 Safari/537.36 Edg/141.0.0.0' },
   ]) {
     const edge = chromeEnv();
     edge.env.navigator = navigator;
-    assert.equal(await gate.shouldShowWebBrainNewTab(edge.env), false);
-    assert.deepEqual(edge.calls.filter((c) => c[0] === 'update'), [['update', 7, { url: 'chrome-search://local-ntp/local-ntp.html' }]]);
+    assert.equal(await gate.shouldShowWebBrainNewTab(edge.env), true, 'Edge shows the page, never a blocked redirect');
+    assert.deepEqual(edge.calls.filter((c) => c[0] === 'update'), [], 'Edge must not navigate to the blocked local-ntp');
   }
   const chromeUa = chromeEnv();
   chromeUa.env.navigator = { userAgentData: { brands: [{ brand: 'Google Chrome' }] }, userAgent: 'Mozilla/5.0 Chrome/141.0 Safari/537.36' };
@@ -2801,7 +3241,7 @@ test('opt-in: the new tab hands the tab to the browser unless newTabEnabled is t
   assert.match(readFileSync(nt('boot.jsx'), 'utf8'), /^\/\/[^\n]*\n\/\/[^\n]*\nimport 'lib\/storage-namespace';/);
 });
 
-test('opt-in: onboarding offers the new tab (ticked by default) and Settings can change it; Firefox has no switch', async () => {
+test('opt-in: onboarding offers the new tab (ticked by default) and Settings can change it; Firefox shows it disabled with a link', async () => {
   const expected = 'en zh ar bn nl tl fr de he hi id ja ko ms fa pl pt ru es th tr uk vi'.split(' ');
   const ui = (browser, f) => readFileSync(path.join(root, 'src', browser, 'src/ui', f), 'utf8');
   const browser = 'chrome';
@@ -2811,9 +3251,12 @@ test('opt-in: onboarding offers the new tab (ticked by default) and Settings can
   assert.match(lastStep, /id="ob-newtab-checkbox"[^>]*\schecked>/);
   assert.ok(lastStep.indexOf('ob-help-improve-checkbox') < lastStep.indexOf('ob-newtab-checkbox'), 'next to Help Improve');
   assert.match(html, /data-i18n="st\.display\.newtab\.desc"/);
+  // the in-page selection shortcut is offered beside it, also ticked by default
+  assert.match(lastStep, /id="ob-selection-checkbox"[^>]*\schecked>/);
+  assert.match(html, /data-i18n="st\.display\.selection_shortcut\.desc"/);
   // written with onboardingComplete, whichever way onboarding is left
   const js = ui(browser, 'sidepanel.js');
-  assert.match(js, /chrome\.storage\.local\.set\(\{\s*onboardingComplete: true,\s*\.\.\.\(newTabCheckbox \? \{ newTabEnabled: newTabCheckbox\.checked \} : \{\}\),\s*\}\)/);
+  assert.match(js, /chrome\.storage\.local\.set\(\{\s*onboardingComplete: true,\s*\.\.\.\(newTabCheckbox \? \{ newTabEnabled: newTabCheckbox\.checked \} : \{\}\),\s*\.\.\.\(selectionCheckbox \? \{ selectionShortcutEnabled: selectionCheckbox\.checked \} : \{\}\),\s*\}\)/);
   assert.equal((js.match(/onboardingComplete: true/g) || []).length, 1, 'one exit path');
   // Settings: off until chosen, saved on change
   assert.match(ui(browser, 'settings.html'), /id="toggle-newtab"/);
@@ -2826,12 +3269,26 @@ test('opt-in: onboarding offers the new tab (ticked by default) and Settings can
     assert.ok(String(dict['st.display.newtab.label'] || '').trim(), `${code} label`);
     assert.ok(String(dict['st.display.newtab.desc'] || '').trim(), `${code} desc`);
   }
-  // Firefox cannot hand a tab to its own new tab page, so it has no in-extension switch (the new
-  // tab stays on; users change it in Firefox's own settings)
-  for (const f of ['sidepanel.html', 'sidepanel.js', 'settings.html', 'settings.js']) {
+  // Firefox cannot hand a tab to its own new tab page, so its Settings shows the switch
+  // disabled with a link to Firefox's own control, and no Firefox UI code reads or writes
+  // newTabEnabled. Onboarding says so in a note.
+  for (const f of ['sidepanel.html', 'sidepanel.js', 'settings.js']) {
     assert.doesNotMatch(ui('firefox', f), /newTabEnabled|newtab-checkbox|toggle-newtab/, `firefox ${f}`);
   }
-  assert.doesNotMatch(readFileSync(path.join(root, 'src/firefox/src/ui/locales/en.js'), 'utf8'), /st\.display\.newtab/);
+  assert.match(ui('firefox', 'settings.html'), /id="toggle-newtab-firefox"[^>]*\schecked\sdisabled>/, 'firefox Settings shows the new tab switch, disabled');
+  assert.doesNotMatch(readFileSync(path.join(root, 'src/firefox/src/ui/locales/en.js'), 'utf8'), /st\.display\.newtab\./);
+  const ffHtml = ui('firefox', 'sidepanel.html');
+  assert.match(ffHtml, /id="ob-selection-checkbox"[^>]*\schecked>/, 'firefox onboarding offers the selection shortcut too');
+  assert.match(ffHtml, /data-i18n="ob\.newtab_firefox\.note"/, 'firefox onboarding notes the always-on new tab');
+  const ffJs = ui('firefox', 'sidepanel.js');
+  assert.match(ffJs, /browser\.storage\.local\.set\(\{\s*onboardingComplete: true,\s*\.\.\.\(selectionCheckbox \? \{ selectionShortcutEnabled: selectionCheckbox\.checked \} : \{\}\),\s*\}\)/);
+  assert.equal((ffJs.match(/onboardingComplete: true/g) || []).length, 1, 'firefox: one exit path');
+  for (const code of expected) {
+    const dict = (await import(pathToFileURL(path.join(root, 'src', 'firefox', 'src/ui/locales', `${code}.js`)).href)).default;
+    assert.ok(String(dict['ob.newtab_firefox.note'] || '').trim(), `firefox ${code} new tab note`);
+    assert.ok(String(dict['st.display.newtab_firefox.label'] || '').trim(), `firefox ${code} new tab label`);
+    assert.ok(/about:preferences#home/.test(String(dict['st.display.newtab_firefox.desc_html'] || '')), `firefox ${code} new tab settings link`);
+  }
 });
 
 
@@ -3191,7 +3648,7 @@ test('companion banner: every plan has a mark and it shows only where no bulleti
 });
 
 test("bulletin: the dev server serves the site's bulletin files, not the page for unknown paths", () => {
-  const config = readFileSync(path.join(root, 'newtab', 'vite.config.mjs'), 'utf8');
+  const config = readFileSync(path.join(root, 'src', 'newtab', 'vite.config.mjs'), 'utf8');
   assert.match(config, /BULLETIN_FILES = \['newtab-comm\.html', 'newtab-comm-placeholder\.html'\]/);
   assert.match(config, /apply: 'serve'/);
   assert.match(config, /plugins: \[bulletinFiles\]/);

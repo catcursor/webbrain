@@ -2,14 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>WebBrain Providers</title>
-  <!-- Theme bootstrap — runs before the stylesheet so data-theme is set before any
-       paint. External classic script because MV3's default CSP forbids
-       inline scripts (same reason settings-tabs.js is external). -->
-  <script src="theme-bootstrap.js"></script>
-  <link rel="stylesheet" href="settings.css">
-  <link rel="stylesheet" href="download-tracker.css">
+  <!-- Providers is a section of settings.html now; this page forwards
+       old links there, keeping their #section (settings-redirect.js). -->
+  <script src="settings-redirect.js" data-default-section="llm"></script>
 </head>
 <body>
   <div class="header-row">

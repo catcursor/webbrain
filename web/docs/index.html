@@ -5,12 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>WebBrain User Guide</title>
   <meta name="description" content="Learn WebBrain from your first question through provider setup, safe automation, memory, skills, and advanced settings.">
-  <link rel="canonical" href="https://webbrain.one/docs/">
-  <link rel="alternate" hreflang="zh" href="https://webbrain.one/docs/zh/">
-  <link rel="alternate" hreflang="x-default" href="https://webbrain.one/docs/">
-  <link rel="icon" href="/favicon.png">
+  <link rel="canonical" href="https://webbrain.one/docs/"><link rel="alternate" hreflang="en" href="https://webbrain.one/docs/"><link rel="alternate" hreflang="hi" href="https://webbrain.one/docs/hi/"><link rel="alternate" hreflang="zh" href="https://webbrain.one/docs/zh/"><link rel="alternate" hreflang="ar" href="https://webbrain.one/docs/ar/"><link rel="alternate" hreflang="nl" href="https://webbrain.one/docs/nl/"><link rel="alternate" hreflang="tl" href="https://webbrain.one/docs/tl/"><link rel="alternate" hreflang="fr" href="https://webbrain.one/docs/fr/"><link rel="alternate" hreflang="de" href="https://webbrain.one/docs/de/"><link rel="alternate" hreflang="id" href="https://webbrain.one/docs/id/"><link rel="alternate" hreflang="es" href="https://webbrain.one/docs/es/"><link rel="alternate" hreflang="tr" href="https://webbrain.one/docs/tr/"><link rel="alternate" hreflang="x-default" href="https://webbrain.one/docs/"><link rel="icon" href="/favicon.png">
   <script>try{document.documentElement.dataset.theme=localStorage.getItem('webbrain-theme')||'dark'}catch(_){}</script>
-  <link rel="stylesheet" href="/docs/assets/docs.css?v=20261028">
+  <link rel="stylesheet" href="/docs/assets/docs.css?v=20261213">
   <!-- Plausible analytics: start -->
   <!-- Privacy-friendly analytics by Plausible -->
   <script async src="https://157.230.3.9.sslip.io/js/pa-omp0F7DsOXM4sGKR50l7S.js"></script>
@@ -50,6 +47,35 @@
     .wb-footer-copy { margin: 0; }
     .wb-footer-copy a { color: var(--wb-footer-text); font-weight: 650; text-decoration: none; }
     .wb-footer-links { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+    /* "Use cases" drop-up: a footer link that opens the list of use-case pages. */
+    .wb-footer-usecases { position: relative; }
+    .wb-footer-usecases > summary {
+      list-style: none; cursor: pointer; color: var(--wb-footer-dim); font-weight: 600;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .wb-footer-usecases > summary::-webkit-details-marker { display: none; }
+    .wb-footer-usecases > summary:hover { color: var(--wb-footer-text); }
+    .wb-footer-usecases-caret { font-size: 10px; opacity: 0.7; }
+    .wb-footer-usecases[open] .wb-footer-usecases-caret { transform: rotate(180deg); }
+    .wb-footer-usecases-list {
+      position: absolute; bottom: calc(100% + 8px); inset-inline-start: 0; z-index: 20;
+      display: grid; width: 324px; max-height: 60vh; overflow-y: auto;
+      padding: 6px; border: 1px solid var(--wb-footer-line); border-radius: 12px;
+      background: var(--wb-footer-bg, var(--bg-card, #111827)); box-shadow: 0 10px 30px rgba(0,0,0,0.28);
+    }
+    /* Pages that define neither --wb-footer-bg nor --bg-card (e.g. the light
+       Desktop chooser) still need a light drop-up behind light-mode text. */
+    :root[data-theme="light"] .wb-footer-usecases-list {
+      background: var(--wb-footer-bg, var(--bg-card, #ffffff));
+    }
+    .wb-footer .wb-footer-usecases-list a {
+      padding: 7px 10px; border-radius: 7px; color: var(--wb-footer-text); font-size: 13px;
+    }
+    .wb-footer-usecases-list a:hover { background: var(--wb-footer-line); }
+    @media (max-width: 640px) {
+      .wb-footer-usecases[open] { flex-basis: 100%; }
+      .wb-footer-usecases-list { position: static; margin-top: 8px; width: auto; }
+    }
     .wb-footer-social { display: flex; align-items: center; gap: 8px; }
     .wb-footer-links a { color: var(--wb-footer-dim); font-weight: 600; text-decoration: none; }
     .wb-footer a:hover { color: var(--wb-footer-text); text-decoration: none; }
@@ -73,7 +99,7 @@
       <a class="brand" href="/"><img src="/logo-github.png" alt=""><span>WebBrain</span><span class="brand-docs">User guide</span></a>
       <nav class="top-nav" aria-label="Primary"><a href="/">Home</a><a href="/docs/" aria-current="page">Docs</a><a href="/blog/">Blog</a><a href="https://github.com/webbrain-one/webbrain">GitHub</a></nav>
       <div class="header-tools">
-        <a class="lang-switch" href="/docs/zh/" aria-label="Read in Chinese"><span class="active">EN</span><span>中文</span></a>
+        <label class="lang-switch"><select data-docs-language aria-label="Switch language"><option value="/docs/" selected>English</option><option value="/docs/hi/">हिन्दी</option><option value="/docs/zh/">中文</option><option value="/docs/ar/">العربية</option><option value="/docs/nl/">Nederlands</option><option value="/docs/tl/">Filipino</option><option value="/docs/fr/">Français</option><option value="/docs/de/">Deutsch</option><option value="/docs/id/">Bahasa Indonesia</option><option value="/docs/es/">Español</option><option value="/docs/tr/">Türkçe</option></select></label>
         <button class="icon-button" type="button" data-theme-toggle aria-label="Use light theme">☀</button>
         <button class="sidebar-toggle" type="button" data-sidebar-toggle aria-expanded="false" aria-label="Open documentation menu">☰</button>
       </div>
@@ -88,8 +114,8 @@
       </div>
       <div class="sidebar-group">
         <div class="sidebar-label">Use WebBrain</div>
-        <nav><a href="/docs/settings/">Settings, explained</a><a href="/docs/captcha/">CAPTCHA solvers</a><a href="/docs/providers/">Providers & models</a><a href="/companion/">WebBrain Companion</a><a href="/docs/safety/">Modes, safety & privacy</a><a href="/docs/apocalypse-mode/">Apocalypse Mode</a><a href="/docs/formats/">Exports & workflows</a><a href="/docs/mcp/">MCP server</a><a href="/docs/lm-studio/">LM Studio plugin</a><a href="/docs/ollama/">Ollama</a></nav>
-      </div><div class="sidebar-group"><div class="sidebar-label">On your website</div><nav><a href="/docs/websites/">WebBrain for websites</a></nav></div>
+        <nav><a href="/docs/settings/">Settings, explained</a><a href="/docs/shortcuts/">Keyboard shortcuts</a><a href="/docs/captcha/">CAPTCHA solvers</a><a href="/docs/providers/">Providers & models</a><a href="/companion/">WebBrain Companion</a><a href="/docs/safety/">Modes, safety & privacy</a><a href="/docs/apocalypse-mode/">Apocalypse Mode</a><a href="/docs/formats/">Exports & workflows</a><a href="/docs/google-workspace/">Google Workspace</a><a href="/docs/mcp/">MCP server</a><a href="/docs/omarchy/">Omarchy</a><a href="/docs/lm-studio/">LM Studio plugin</a><a href="/docs/ollama/">Ollama</a></nav>
+      </div><div class="sidebar-group"><div class="sidebar-label">Compass</div><nav><a href="/docs/deepseek-harness/">DeepSeek Harness</a><a href="/docs/coding-agents/">Coding agents</a></nav></div><div class="sidebar-group"><div class="sidebar-label">On your website</div><nav><a href="/docs/websites/">WebBrain for websites</a></nav></div>
       <div class="sidebar-group">
         <div class="sidebar-label">For builders</div>
         <nav><a href="https://github.com/webbrain-one/webbrain/tree/main/docs">Technical docs ↗</a></nav>
@@ -108,29 +134,35 @@
 
         <section class="walkthrough-card" id="settings-walkthrough" aria-labelledby="settings-walkthrough-title">
           <div class="walkthrough-copy">
-            <div class="eyebrow">Watch first · 12 min 40 sec</div>
+            <div class="eyebrow">Watch first · 14 min 18 sec</div>
             <h2 id="settings-walkthrough-title">Settings, from the useful defaults to the advanced controls.</h2>
-            <p>Start with the few choices most people need, then follow Settings through providers, supporting models, memory, skills, permissions, and the advanced controls. The video shows an older layout: Providers and Permissions now have pages of their own, the supporting models are tabs on the Providers page, and Budgets, CAPTCHA and Advanced are Settings tabs.</p>
+            <p>Follow the new Settings sidebar from General and its combined switches through Models, Permissions &amp; privacy, Budgets, Memory, Skills, integrations, Offline, and Advanced. Start with the useful defaults, then explore the controls you need, with narration and English captions.</p>
           </div>
           <div class="walkthrough-player">
-            <video controls preload="metadata" playsinline poster="/assets/webbrain-settings-walkthrough-poster.jpg">
-              <source src="/assets/webbrain-settings-walkthrough-1080p.mp4" type="video/mp4">
-              Your browser does not support embedded video. <a href="/assets/webbrain-settings-walkthrough-1080p.mp4">Open the walkthrough video</a>.
+            <video controls preload="metadata" playsinline poster="/assets/webbrain-settings-walkthrough-poster.jpg?v=49.0.0" aria-label="WebBrain Settings walkthrough">
+              <source src="/assets/webbrain-settings-walkthrough-1080p.mp4?v=49.0.0" type="video/mp4">
+              <track kind="captions" src="/assets/webbrain-settings-walkthrough-en.vtt?v=49.0.0" srclang="en" label="English">
+              <track kind="chapters" src="/assets/webbrain-settings-walkthrough-chapters.vtt?v=49.0.0" srclang="en" label="Chapters">
+              Your browser does not support embedded video. <a href="/assets/webbrain-settings-walkthrough-1080p.mp4?v=49.0.0">Open the walkthrough video</a>.
             </video>
           </div>
           <div class="walkthrough-actions">
-            <span class="walkthrough-meta">WebBrain 22.3.1 · 1080p · humane narration</span>
+            <span class="walkthrough-meta">WebBrain 49.0.0 · 1080p · humane narration</span>
           </div>
         </section>
 
         <div class="path-grid">
           <a class="path-card" href="#first-run"><span class="tab-key">New here</span><h2>Get a useful result</h2><p>Open the panel, pick the right mode, and complete a first task without changing settings.</p><span class="arrow">First 10 minutes →</span></a>
-          <a class="path-card" href="/docs/settings/"><span class="tab-key">Control the agent</span><h2>Understand Settings</h2><p>What each tab changes, which defaults are sensible, and what new users can safely ignore.</p><span class="arrow">Open the settings guide →</span></a>
+          <a class="path-card" href="/docs/settings/"><span class="tab-key">Control the agent</span><h2>Understand Settings</h2><p>What each section changes, which defaults are sensible, and what new users can safely ignore.</p><span class="arrow">Open the settings guide →</span></a>
           <a class="path-card" href="/docs/providers/"><span class="tab-key">Bring a model</span><h2>Choose a provider</h2><p>Use WebBrain Compass, a cloud API, a router, or a local model—and know what the fields mean.</p><span class="arrow">Choose a model →</span></a>
           <a class="path-card" href="/docs/safety/"><span class="tab-key">Stay in control</span><h2>Use Act mode safely</h2><p>Learn Ask, Act, Dev, site permissions, memory boundaries, and the two dangerous overrides.</p><span class="arrow">Review safety →</span></a>
           <a class="path-card" href="/docs/apocalypse-mode/"><span class="tab-key">Prepare for offline</span><h2>Set up Apocalypse Mode</h2><p>Keep local text and vision models, offline Wikipedia, textbooks, health references, and field manuals in your browser.</p><span class="arrow">Build your offline kit →</span></a>
           <a class="path-card" href="/docs/formats/"><span class="tab-key">Move your work</span><h2>Export without surprises</h2><p>Choose between conversation, trace, Settings, and saved-workflow files—and know what is sensitive.</p><span class="arrow">Understand exports →</span></a>
+          <a class="path-card" href="/docs/google-workspace/"><span class="tab-key">Office &amp; Drive</span><h2>Use WebBrain in Google Workspace</h2><p>Context-aware actions and canvas-safe reading for Google Docs, Sheets, Slides, Forms, and Drive.</p><span class="arrow">Explore Google Workspace →</span></a>
           <a class="path-card" href="/docs/mcp/"><span class="tab-key">Connect an agent</span><h2>Use WebBrain through MCP</h2><p>Give Codex, Claude Code, Cursor, OpenClaw, or OpenCode task-level access to your real signed-in Chromium session.</p><span class="arrow">Set up the MCP server →</span></a>
+          <a class="path-card" href="/docs/deepseek-harness/"><span class="tab-key">Open-source agent</span><h2>Pair the harness with Compass</h2><p>Let DeepSeek Harness plan, write, and run commands while WebBrain does the browser work your Compass plan already covers.</p><span class="arrow">Connect DeepSeek Harness →</span></a>
+          <a class="path-card" href="/docs/coding-agents/"><span class="tab-key">Coding agents</span><h2>Use Compass from your editor or CLI</h2><p>OpenCode, Goose, Kilo Code, Aider, Pi and DeepSeek Harness on the same local endpoint — and why Codex and Claude Code cannot connect yet.</p><span class="arrow">Point an agent at Compass →</span></a>
+          <a class="path-card" href="/docs/omarchy/"><span class="tab-key">Omarchy desktop</span><h2>Launch browser tasks from your bar</h2><p>Install the native Omarchy panel, connect your selected coding agent, and pair WebBrain with your signed-in Chromium browser.</p><span class="arrow">Set up Omarchy →</span></a>
           <a class="path-card" href="/docs/lm-studio/"><span class="tab-key">Local model, live web</span><h2>Add web tools to LM Studio</h2><p>Read public URLs immediately, then optionally connect the browser session where you are already signed in.</p><span class="arrow">Set up the LM Studio plugin →</span></a>
           <a class="path-card" href="/docs/ollama/"><span class="tab-key">Local model, one handoff</span><h2>Run WebBrain with Ollama</h2><p>Configure Ollama manually today, or try the preview launch command that hands the selected model to WebBrain.</p><span class="arrow">Set up Ollama →</span></a>
           <a class="path-card" href="/docs/websites/"><span class="tab-key">On your website</span><h2>Add WebBrain to your site</h2><p>One script tag gives your visitors an assistant that reads your pages and, if you allow it, fills in forms for them.</p><span class="arrow">Set up WebBrain for websites →</span></a>
@@ -163,17 +195,17 @@
       <section class="doc-section" id="settings-map">
         <div class="eyebrow">A map, not a checklist</div>
         <h2>Settings at a glance</h2>
-        <p>You do not need to configure everything. Providers and Permissions are pages of their own; the rest are Settings tabs, along with Skills, CAPTCHA and Bridge for specific add-ons. The color at the bottom of each block shows how often a typical person needs it.</p>
+        <p>You do not need to configure everything. Settings is one page with a sidebar; besides the sections below it holds Skills, CAPTCHA and Bridge for specific add-ons, and Offline for Apocalypse Mode. The color at the bottom of each block shows how often a typical person needs it.</p>
         <div class="settings-map" aria-label="Settings depth map">
           <div class="setting-node everyday"><strong>General</strong><span>behavior & comfort</span></div>
-          <div class="setting-node everyday"><strong>Providers</strong><span>the model & its helpers</span></div>
-          <div class="setting-node everyday"><strong>Permissions</strong><span>where it may act</span></div>
+          <div class="setting-node everyday"><strong>Models</strong><span>the model & its helpers</span></div>
+          <div class="setting-node everyday"><strong>Permissions & privacy</strong><span>where it may act</span></div>
           <div class="setting-node sometimes"><strong>Budgets</strong><span>spend, time & steps</span></div>
           <div class="setting-node sometimes"><strong>Memory</strong><span>what persists</span></div>
           <div class="setting-node expert"><strong>Advanced</strong><span>expert switches</span></div>
         </div>
         <div class="depth-legend"><span>Everyday control</span><span class="sometimes">When you need it</span><span class="expert">Advanced trust decision</span></div>
-        <div class="callout"><strong class="callout-title">The safe baseline</strong><p>Keep <strong>Plan before Act</strong> on Try, <strong>plan review</strong> on the confidence threshold, <strong>scheduled confirmations</strong> on, and <strong>Ask before consequential actions</strong> on. You can get very far without changing anything else.</p></div>
+        <div class="callout"><strong class="callout-title">The safe baseline</strong><p>Keep <strong>Agent supervision</strong> on Balanced, <strong>scheduled confirmations</strong> on, and <strong>Ask before consequential actions</strong> on. You can get very far without changing anything else.</p></div>
       </section>
 
       <section class="doc-section" id="technical-docs">
@@ -201,12 +233,31 @@
     <div class="wb-footer-row">
       <div class="wb-footer-links">
         <a href="/">Browser extension</a>
+      <details class="wb-footer-usecases">
+        <summary>Use cases<span class="wb-footer-usecases-caret" aria-hidden="true">▴</span></summary>
+        <div class="wb-footer-usecases-list">
+          <a href="/support-email-actions/" lang="en" dir="ltr">Put a support email into action</a>
+          <a href="/ai-coupon-finder/" lang="en" dir="ltr">Find coupon codes in one click</a>
+          <a href="/ai-grocery-shopping/" lang="en" dir="ltr">Turn a meal idea into a grocery cart</a>
+          <a href="/use-cases/summarize-python-packages/" lang="en" dir="ltr">Summarize a Python package on PyPI</a>
+          <a href="/use-cases/make-flashcards-from-wikipedia/" lang="en" dir="ltr">Make flashcards from a Wikipedia article</a>
+          <a href="/use-cases/summarize-court-opinions/" lang="en" dir="ltr">Summarize a court opinion on Justia</a>
+          <a href="/use-cases/read-sec-filings/" lang="en" dir="ltr">Check net sales in a 10-K filing on SEC EDGAR</a>
+          <a href="/use-cases/summarize-pubchem-compounds/" lang="en" dir="ltr">Summarize a PubChem compound</a>
+          <a href="/use-cases/read-patent-claims/" lang="en" dir="ltr">Read patent claims in plain English</a>
+          <a href="/use-cases/extract-job-requirements/" lang="en" dir="ltr">Extract salary and job requirements</a>
+          <a href="/use-cases/summarize-property-listings/" lang="en" dir="ltr">Summarize a property listing</a>
+          <a href="/use-cases/trace-news-sources/" lang="en" dir="ltr">Trace a news story to its source</a>
+          <a href="/use-cases/check-hotel-cancellation-rules/" lang="en" dir="ltr">Check hotel cancellation rules</a>
+        </div>
+      </details>
         <a href="/websites/">For websites</a>
-        <a href="/companion/">Desktop Companion</a>
+        <a href="/desktop/">Desktop</a>
         <a href="/research/">Research</a>
         <a href="/docs/">Docs</a>
         <a href="/docs/faq/">FAQ</a>
         <a href="/blog/">Blog</a>
+        <a href="/ambassadors/">Ambassadors</a>
         <a href="/privacy">Privacy Policy</a>
         <a href="https://github.com/webbrain-one/webbrain/issues" target="_blank" rel="noopener">Report Bug</a>
         <a href="https://github.com/webbrain-one/webbrain/blob/main/LICENSE" target="_blank" rel="noopener">GPL-3.0 License</a>
@@ -223,6 +274,6 @@
   </div>
 </footer>
 <!-- Site footer: end -->
-  <script src="/docs/assets/docs.js?v=20260809"></script>
+  <script src="/docs/assets/docs.js?v=20261107"></script>
 </body>
 </html>

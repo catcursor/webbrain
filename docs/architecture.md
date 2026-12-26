@@ -10,7 +10,7 @@ There are two builds that share almost all code:
 - **Chrome** — Manifest V3, service worker, CDP-backed trusted events
 - **Firefox** — Manifest V2, background page, synthetic events only
 
-This doc covers the shared architecture and calls out where the builds diverge.
+This doc covers the shared architecture and calls out where the builds diverge. For the V50 two-stage decision-first pipeline (provider-agnostic, Jev 1.14 first) and parallel tool execution engine, see [V50 Decision-First Architecture](v50-decision-first-architecture.md).
 
 ---
 
@@ -73,11 +73,11 @@ Model tiering is separate from mode: `compact | mid | full` controls how many no
 
 **Automatic mode selection** is the default: the side panel sends `mode: 'auto'`. The composer's "!" menu also has an Auto | Ask | Act | Dev picker. Ask, Act or Dev chosen there is kept for the tab's chat (`composer-mode-pin.js`, one session-storage key per tab, so a reopened panel finds it): the panel then sends that mode as in Manual, and the menu's trigger shows it. A new chat or a recovered history record returns to Auto; Act and Dev pass the same checks as the shortcuts (selection scope, in-browser model, Compact for Dev), and the standalone window hides the picker. The agent routes the turn in `auto-mode.js`, shared by both builds:
 
-1. Run state decides alone when it can: a continuation keeps an action run's mode. A continuation of a read-only run (Retry, Continue, or a quota or cost resume, which the panel sends as `auto` for a run it saw routed to Ask, marked `data-auto-routed`) is routed like a new turn from the continued task's own words, its request and the answers, updates and corrections bound to it, never from WebBrain's continuation text; its hand-off must quote those words, and the background's `continue` handler restarts it like `chat` does. Without such words it stays in Ask. A turn for an in-browser (WebGPU) model, which runs as a tiny Ask, a selected-text scope, the standalone window, a Cloud run and a message that carries an `<untrusted_page_content>` block (a selection shortcut with page context) stay in Ask; and a video attachment, which can only be uploaded, needs Act. Context-menu and selection prompts are sent as Ask, as in Manual.
-2. Otherwise the decision model answers the fixed-choice `run_mode` question (`semantic-decisions.js`) about the user's own words, the previous turn's mode and the earlier task. It never sees page text, title or address. The question starts as soon as the turn's cost state exists and is awaited after `_enrichUserMessageWithCurrentPage`, so it overlaps page capture; after capture the turn waits at most `AUTO_MODE_ROUTE_GRACE_MS` (250 ms). Only a sure `act` or `dev` answer (the choices are `authorizing`) selects an action mode; Compact maps Dev to Act. The same decision request also asks `plan_need` about the same words (`direct`, `plan` or `unclear`); a sure answer travels with an action route as `modeRoute.plan`, which lets Try skip the full planner for a direct task ([Step 4](#step-4-plan-before-act-gate)). It adds no request and no data. The routed mode replaces the provisional Ask setup: run mode, system prompt, the turn's trusted runtime line and dialog handling (Chrome) or the BiDi run (Firefox).
-3. Without a sure answer, or with no decision model, the turn starts in Ask at once. So does a turn whose user sent a correction while the route ran or while the action run's browser setup started (`route_corrected`): the route did not read it, so an action answer is not trusted. That check follows the setup's last await, so nothing arrives between it and the committed mode. Its tools add `request_action_mode`, and its system prompt adds `AUTO_MODE_ASK_NOTE`. The tool is never dispatched. Page updates that arrive while the model decides (a timeline's counters and relative times, page-script focus) do not discard the call (`page-feedback-policy.js` treats it like the other page-independent tools): it never runs on the page, and the action run reads the page again before acting. The person's own input on the page, a navigation or a correction still makes the model decide again. The loop accepts the call only when its `evidence` quotes the user's own words exactly (the request, or a correction sent during the turn) and, because the calling model has read the page, when the same `run_mode` question, about the request with its corrections and asked again without any page content (decision model, then the active model with a quoted reason; a sure routing answer is reused from the semantic-decision cache) also answers act or dev. A correction sent while that check runs supersedes the call like any pending correction: the next step applies it and the model asks again, so a correction that needs Dev gets a Dev hand-off. Corrections sent during the read-only pass, applied or still pending, go with the hand-off: they stay journaled under the same request, and the action run queues them before its first model or tool boundary, so it never acts on the uncorrected request. A correction that arrives after the check (while the hand-off is saved) marks the escalation `reroute`: the background then restarts the request in Automatic again, and that route reads the request with its carried corrections; a third such restart runs read-only (`reroute_limit`, without the hand-off tool): it applies the corrections and answers, and never runs in a mode chosen before the latest correction. An accepted hand-off restores the conversation and per-tab turn state captured before the turn gathered its context (approved plans, site-adapter and API notes, the follow-up allowance, the durable-turn marker) and returns; the background's `chat` handler then restarts the same request with `modeEscalation` in the requested mode, under the same request ID, so Stop still cancels it. The page-free check asks `plan_need` alongside `run_mode` too, and a sure answer rides along as `modeEscalation.plan`. The action run's planner gate reads the request again before any action. A refused call gets a tool result with the reason, and a second refusal withdraws the tool. Chrome drains Dev diagnostics only when a routed turn after Dev ends without handing itself to Dev.
+1. Run state decides alone when it can: a continuation keeps an action run's mode. A continuation of a read-only run (Retry, Continue, or a quota or cost resume, which the panel sends as `auto` for a run it saw routed to Ask, marked `data-auto-routed`) is routed like a new turn from the continued task's own words, its request and the answers, updates and corrections bound to it, never from WebBrain's continuation text; its hand-off must quote those words, and the background's `continue` handler restarts it like `chat` does. Without such words it stays in Ask. A turn for an in-browser (WebGPU) model, which runs as a tiny Ask, a selected-text scope, the standalone window, a Cloud run and a message that carries an `<untrusted_page_content>` block (a selection shortcut with page context) stay in Ask; and a video attachment, which can only be uploaded, needs Act. Past those, the user's answer to the clarifying question an Act or Dev run's planner asked keeps that run's mode (`clarification_answer`): the task was already routed or handed to it, and routed again from the answer's own words ("the second one") it could fall to Ask, whose hand-off may only quote this turn's words, not the task's. Context-menu and selection prompts are sent as Ask, as in Manual.
+2. Otherwise the decision model answers the fixed-choice `run_mode` question (`semantic-decisions.js`) about the user's own words, the previous turn's mode and the earlier task. It never sees page text, title or address. The question starts as soon as the turn's cost state exists and is awaited after `_enrichUserMessageWithCurrentPage`, so it overlaps page capture; after capture the turn waits at most `AUTO_MODE_ROUTE_GRACE_MS` (250 ms). Only a sure `act` or `dev` answer (the choices are `authorizing`) selects an action mode; Compact maps Dev to Act. The same decision request also asks `plan_need` about the same words (`direct`, `brief`, `plan` or `unclear`); a sure answer travels with an action route as `modeRoute.plan`, which lets Try skip the full planner for a direct task ([Step 4](#step-4-plan-before-act-gate)). A short follow-up can include a flag that the earlier task completed successfully. The routed mode replaces the provisional Ask setup: run mode, system prompt, the turn's trusted runtime line and dialog handling (Chrome) or the BiDi run (Firefox).
+3. Without a sure answer, or with no decision model, the turn starts in Ask at once. So does a turn whose user sent a correction while the route ran or while the action run's browser setup started (`route_corrected`): the route did not read it, so an action answer is not trusted. That check follows the setup's last await, so nothing arrives between it and the committed mode. Its tools add `request_action_mode`, and its system prompt adds `AUTO_MODE_ASK_NOTE`. The tool is never dispatched. Page updates that arrive while the model decides (a timeline's counters and relative times, page-script focus) do not discard the call (`page-feedback-policy.js` treats it like the other page-independent tools): it never runs on the page, and the action run reads the page again before acting. The person's own input on the page, a navigation or a correction still makes the model decide again. The loop accepts the call only when its `evidence` quotes the user's own words (the request, or a correction sent during the turn): word for word, though quotation marks around it, a trailing full stop, letter case and curly versus straight quotes and apostrophes do not count against it (`readModeEscalation`), and the hand-off carries the matched words as the user wrote them. Because the calling model has read the page, it also needs the same `run_mode` question, about the request with its corrections and asked again without any page content (decision model, then the active model with a quoted reason; a sure routing answer is reused from the semantic-decision cache) to answer act or dev. A correction sent while that check runs supersedes the call like any pending correction: the next step applies it and the model asks again, so a correction that needs Dev gets a Dev hand-off. Corrections sent during the read-only pass, applied or still pending, go with the hand-off: they stay journaled under the same request, and the action run queues them before its first model or tool boundary, so it never acts on the uncorrected request. A correction that arrives after the check (while the hand-off is saved) marks the escalation `reroute`: the background then restarts the request in Automatic again, and that route reads the request with its carried corrections; a third such restart runs read-only (`reroute_limit`, without the hand-off tool): it applies the corrections and answers, and never runs in a mode chosen before the latest correction. An accepted hand-off restores the conversation and per-tab turn state captured before the turn gathered its context (approved plans, site-adapter and API notes, the follow-up allowance, the durable-turn marker) and returns; the background's `chat` handler then restarts the same request with `modeEscalation` in the requested mode, under the same request ID, so Stop still cancels it. The page-free check asks `plan_need` alongside `run_mode` too, and a sure answer rides along as `modeEscalation.plan`. The action run's planner gate reads the request again before any action. A refused call gets a tool result with the reason (`modeEscalationRefusal`: a bad mode, an empty, unmatched or too short quote, or a page-free answer that does not confirm it) and whether it may call again; a second refusal withdraws the tool and says so. Traces record a `mode_escalation_refused` note with the reason code, the attempt and whether the tool was withdrawn, never the quote. Chrome drains Dev diagnostics only when a routed turn after Dev ends without handing itself to Dev.
 
-The agent reports the routed mode with a `run_mode` update (`{ mode, source }`), which the run journal stores as the snapshot's mode and the panel stores on the assistant message for Retry, Continue and recovery. Traces record a `mode_route` note with the source, the decision latency and the time the turn waited. Slash commands and the Ctrl+Shift+A/X/D shortcuts choose a mode for one message only, also while a mode is kept; the shortcuts write the slash command in front of the draft. Context-menu and selection prompts stay Ask either way. The Ask system prompt, shared by chosen and automatic Ask turns, defers to `AUTO_MODE_ASK_NOTE` wherever it would tell the user to switch to Act mode, and the note says it replaces those instructions. An automatically routed Ask answer gets no one-click "Switch to Act & retry" offer (`ask_mode_handoff`): the turn could hand itself off, and the user's next message, a "yes" to an offer included, is routed again. A chosen Ask turn keeps the offer.
+The agent reports the routed mode with a `run_mode` update (`{ mode, source }`), which the run journal stores as the snapshot's mode and the panel stores on the assistant message for Retry, Continue and recovery. Traces record a `mode_route` note with the source, the decision latency and the time the turn waited, and a `run_mode_decision` note for the route's `run_mode` answer and for each hand-off check (`purpose` `route` or `escalation`): the choice, the path that gave it (`decision_model`, `main_model`, `cache` or `unavailable`), the model asked last, what the decision model and the active model each did, and why an answer did not count (such as `malformed_or_multiple_json_objects` or `evidence_not_quoted`); a hand-off check adds the requested mode and its outcome. Metadata traces keep these codes and model ids only (`trace/privacy.js`). Lossless traces add a short excerpt of the active model's reply in which quoted strings and the request's own words are masked; no trace keeps the quote. Slash commands and the Ctrl+Shift+A/X/D shortcuts choose a mode for one message only, also while a mode is kept; the shortcuts write the slash command in front of the draft. Context-menu and selection prompts stay Ask either way. The Ask system prompt, shared by chosen and automatic Ask turns, defers to `AUTO_MODE_ASK_NOTE` wherever it would tell the user to switch to Act mode, and the note says it replaces those instructions. An automatically routed Ask answer gets no one-click "Switch to Act & retry" offer (`ask_mode_handoff`): the turn could hand itself off, and the user's next message, a "yes" to an offer included, is routed again. A chosen Ask turn keeps the offer.
 
 The user types a message, the panel sends a detached `{action: 'chat_start', text, mode, tabId, requestId}` request, then reconnects to the background-owned run journal for `agent_update` events. The acknowledged start becomes the existing `chat` handler and `agent.processMessage()` lifecycle; closing or reloading the panel does not transfer ownership or start the run again. The panel renders tool calls, results, plan-review cards, clarification prompts, and the final answer incrementally.
 
@@ -260,13 +260,35 @@ starts capture before `chat`, and finalizes it from the run's `finally` path.
 
 Settings transfer is also slash-driven. `/export --config` asks the background
 for an allowlisted, default-resolved `webbrain-config/1` snapshot, and
-`/import <json>` or `/import --file` validates that schema before replacing the
-portable Settings state and rehydrating providers and live agent settings.
+`/import <json>` or `/import --file` validates that schema before merging it
+into the portable Settings state (only the settings in the file change and
+providers merge by ID) and rehydrating providers and live agent settings.
+`/import --replace` restores a full snapshot instead, resetting omitted settings
+to their defaults and removing providers the file does not name.
 Provider and auxiliary-model API keys are intentionally included in plaintext;
 device-bound Cloud Sync credentials and device IDs, conversation/runtime data,
 scheduled jobs, usage counters, and spend history are intentionally excluded.
 If a run activates another tab, the screenshot finalizer reactivates the
 originating run tab before capturing its after state.
+
+### Settings page (`src/ui/settings.html`)
+
+One page, driven by `settings.js`, with a sidebar (`settings-tabs.js`) that
+shows one section at a time: General; Models (LLM, Vision, Speech, Generative,
+Decision, SafeSocial); Permissions & privacy; Budgets; Memory; Skills;
+Integrations (CAPTCHA, Bridge); Offline; Advanced. `settings.html#<section>`
+opens a section, and the old `#providers`, `#multimodal` and `#apocalypse`
+hashes open LLM, Vision and Offline. `providers.html` and `permissions.html`
+are forwarding stubs (`settings-redirect.js`) that send old links to
+`settings.html#<section>`; the side panel's **More…** opens
+`settings.html#llm` directly. General's combined switches (Agent supervision, Image
+quality, Completion alerts; `settings-presets.js`) store nothing of their own:
+each writes existing settings and reads its position back from them. The
+background accepts the local vision, D1, decision-fixture and SafeSocial
+controls (`enable_webgpu_vision`, `set_webgpu_vision_choice`, `d1_control`,
+`webgpu_decide_fixture`) only from `settings.html`;
+`set_webgpu_vision_choice` also accepts `apocalypse-mode.html`, and
+`d1_control` the install guide's status, probe, download and stop.
 
 ### Background Script (`src/chrome/src/background.js`)
 
@@ -353,7 +375,11 @@ Raw page-source access through `read_page_source` is available only in Dev mode.
 
 Manual action-mode runs (Act or Dev) call the active provider once before the tool loop with `planner.js`'s structured JSON prompt. Off uses the compact intent schema; Try and Strict use the full plan schema. Unset storage defaults to Try, while explicit Off remains Off. The planner sees the user task, sanitized URL/title, and a short recent-history digest; page context is wrapped as untrusted data and image blocks are dropped.
 
-In Try, a turn that automatic mode routed to Act or Dev with a sure `plan_need: direct` answer also uses the compact intent schema (`_routedDirectTask`), and the trace records a `planner_skipped` note with `reason: 'direct_task'`. `direct` is an authorizing choice, so it needs the 0.85 threshold, and its description leaves out risky work (payments, purchases, bookings, deletion, bulk changes, credentials, messages to several people) as well as work with several goals, many items, several sites or pages, conditions, schedules or facts to carry across many steps: those answer `plan`. Strict, plan review set to Always, a steering revision, and any action turn without a sure `direct` answer, such as one in a mode the user chose, keep the full planner. So does a turn whose task the decision model could not read whole. That covers a request over 6,000 characters, an earlier task cut at 600, a decision state over its 12,000-byte budget, and text that redaction changed (a credential line, a URL query). It also covers a turn with attached files and the continuation of a read-only run, whose task lies partly outside the question. A `direct` answer is not used for these turns.
+In Try, a sure `plan_need: direct` answer lets a routed Act or Dev turn use the compact intent schema (`_routedDirectTask`). The trace records `planner_skipped` with `reason: 'direct_task'`. A single unconditional action such as “pls merge this” can take that path. Checking the target, enforcing permissions and verifying the result still apply. A follow-up starts with a fresh intent contract. The prior request can resolve references but cannot grant authority. A `brief` answer keeps the written plan and its usual alignment and review checks. It can cover an explicit follow-up to delete one related item after a completed action. Eligible managed providers use a smaller budget for that first plan attempt. Conditions, waiting, multiple goals, bulk work and further risks such as payments or credentials call for a regular plan.
+
+Both `direct` and `brief` require at least 0.85 confidence and probability on complete input. An attachment, continued task, redaction, request over 6,000 characters, prior task over 600 characters or decision input over 12,000 bytes prevents the shortcut. Strict, Always review and steering keep the full planner. If the joint decision confidently selected Act and no research but left the planning vote unsettled, `_retryPlanNeed` can ask the decision model just that question once with a one-second total deadline. Only a new request of up to 120 characters with no earlier task or a cleanly completed Act task qualifies. It uses the user's words and task state only.
+
+The retry distinguishes the requested outcome from the steps needed to find the target and verify the result. A confident `direct` retry also qualifies the first routine tool decision for low reasoning effort. If `direct` and `brief` together have at least 0.90 probability and the leading choice has at least 0.50 confidence and probability, a split vote keeps the full planning and review path. On eligible managed providers it limits the first plan attempt to 2,048 output tokens and low reasoning effort. Repairs retain the usual budget. The `plan_need_retry` note records `split` in that case. Other uncertain results, abstention and timeouts keep ordinary planning. The retry never changes the cached route.
 
 Planner latency grows with the tokens the model writes, so both prompts ask for little. `summary`, `steps` and `risks` are English; `localized` is `null` for an English `wbLocale`, and for another locale it is required only when the user reads the plan: `clarify`, `plan_only`, and an `execute` plan shown for review, whose rule the full prompt states from the current review settings (`plannerReviewRule()`). An English `clarify` uses its summary as the question. When a plan the user reads arrives without its copy (`normalizePlan()` marks it `localized.missing`), `_localizedPlanForDisplay()` translates the display fields in one small request (trace phase `planner_localize`) before the review card or the plan-only answer is shown. Execution keeps the English plan. A translation that fails or leaves out a step or risk is not used, so the user sees the English text rather than a mix. A non-English `clarify` without its copy is handled the same way: its English question is translated before it is asked. `memory: null` turns off the scratchpad and the progress ledger together, and `normalizePlan()` reads it as a declared `disabled` ledger, so no progress-classifier call follows. The compact intent check writes no steps for `execute` (its plan-only steps stay), and full-plan steps are one short sentence each.
 
@@ -813,7 +839,7 @@ instruction bundle for several related capabilities.
 The packaged Wikipedia skill keeps its existing `search_wikipedia` and
 `get_wikipedia_summary` interface. When a live request fails, the exact
 built-in tool may query archives that the user explicitly installed through
-the ☢ Apocalypse Mode link in the Settings header. `apocalypse-mode.js` owns catalog
+Apocalypse Mode (Settings → Offline). `apocalypse-mode.js` owns catalog
 metadata, resumable piece verification, durable lifecycle state, OPFS or
 user-selected archive bytes, and the local openZIM reader. IndexedDB contains only configuration,
 archive metadata, and restart cursors—not multi-gigabyte archive bodies.
@@ -983,7 +1009,11 @@ is enabled in settings and sure enough (0.85 for a choice that lets an action
 go ahead without asking, 0.7 otherwise); otherwise the active model answers
 and must quote the request for a choice that lets an action go ahead. Choices
 outside the list, a missing quotation and failed calls count as no answer, and
-every caller treats no answer as "ask the user" or "do nothing". Identical
+every caller treats no answer as "ask the user" or "do nothing". The active
+model is told to reply with the JSON alone, whatever the language, and to quote
+without translating. A reply that wraps one JSON object in text still counts
+(a model explained a Turkish request before answering it, live QA case A7); a
+reply with no object, several or a repeated field does not. Identical
 questions are answered once. Stop or a correction during a decision cancels
 it. The questions are: does the request ask to delete this item; does a
 correction ask to delete the earlier post first; does the request say not to
@@ -999,12 +1029,24 @@ and whether an unclear deletion proceeds are answered on WebBrain's own cards
 with fixed choices, and a question the model asks, and whatever the user
 answers to it, approves neither.
 
-Plans and progress intents are the models' own reading of the request. No
-rule rewrites a plan from the request's words, an edited plan's expected items
-come only from its own expected-items line, and the items a repeated-action
-task leaves out ("everyone except alice") come from the intent model's
+Plans and progress intents are the models' own reading of the request. When
+the planner specifies following every account in a pasted list, the full and
+compact planners count distinct handle rows from the current user request
+before review. A first handle on the introductory line counts if marked with
+an @ or written as a domain. Ambiguous lists keep the planner's estimate.
+An edited plan's expected items come only from its own expected-items line.
+The items a repeated-action task leaves out ("everyone except alice") come from the intent model's
 `excludedTargets`. Ledger rows written before rows were stamped belong to the
 current task only when its classified intent allows the action they record.
+Long lists keep a digest of the full task alongside the bounded session
+preview so that lists with the same first accounts stay separate.
+For account actions, a batch of failures keeps untouched targets pending.
+A visit to a matching X or Bluesky profile can explain an unavailable
+account, but never proves that a follow or message was sent. An individual
+failure can also be recorded from a list page. A partial or failed result
+can leave accounts pending for a later run. An action already sent still
+needs its result checked.
+
 A click is recorded on the ledger when it lands on a row's own control, or
 when a model reads its label, in any language, as doing one of the run's
 allowed actions to an item (`progress_action`: it does the action, undoes it,
@@ -1027,7 +1069,21 @@ keeping a post up, and whether the candidate summary gives the result, only
 says that an answer was given, or only describes what will be done next. A sure
 "expects later" answer adds the note that publication was verified while later
 votes and moderation remain unverified; a summary read as a claim or a plan is
-sent back once for the actual result. Where no judge runs, a model reads the
+sent back once for the actual result. After a run read a page in the background
+(a successful GET `fetch_url` or a `research_url`; the run keeps the site and
+the `retrieval` flags each reported), the judge also answers whether the
+request says how a page is to be opened or read (in the background, without
+opening a tab, keeping the current tab). A sure "asked" adds one line built
+from those reads, such as "Read in the background from example.org:
+fetched directly, without opening a tab or changing your active tab." The
+words "or changing your active tab" appear only when every other tool of the
+run only read its tab or used no page (`changedRunTab`): after a navigation,
+click, scroll or any tool not known to leave the tab alone, the line stops at
+"without opening a tab". The reads and whether the run changed its tab are
+kept across a steering revision. A `research_url` read says the browser was
+asked to close its background tab, since that close is requested, not
+confirmed. Without such a read the question is not sent. Where no judge runs,
+a model reads the
 summary with the `done_summary` question: a short Ask answer with no structure
 of its own (a colon, line breaks or a list mean it carries content), and an Act
 run's failed or partial summary, which may also blame the agent's own Ask or
@@ -1035,6 +1091,37 @@ read-only mode and then gets the runtime-mode correction. A planner-shaped
 object is recognized by its shape, and one the model rates at zero confidence
 is its refusal; a plain final message in an Act run gets one recovery whatever
 it says. No word list reads a summary or a final message.
+
+An Ask answer can be written from the start of a long page only: a page
+observation cut to fit the context, a first tree page or a first read_page
+window. A page-content result too large for its tool result is cut inside
+`pageContent`, so it stays JSON, ends with `[...page content truncated]` and
+its `notice` names `read_page({"includeChrome":false,"limit":6000})` for the
+whole page (or, for a subtree read by `ref_id`, the same element in smaller
+pages). `page-read-coverage.js` records, per run, whether the page content the
+model was shown was cut off and whether read_page windows or full-depth tree
+slices later joined up to the end of the page (a tree whose walk left out
+content below its depth, `depthTruncated`, never completes it). When an Ask
+answer (done or a plain final) arrives while the rest is unread, the
+`page_read_scope` question
+reads the request once per run: a sure `whole_page` sends the answer back once
+(`read-coverage-incomplete`) with the exact call that continues the read, such
+as the next read_page window in the largest windows read_page returns. A
+recommended action decides it by construction: Summarize this page is the
+whole page, and an action whose first read is not of the page text (a video's
+transcript) is not. An answer given again without reading on is accepted as
+partial with the note that only part of the page was read. A steering
+correction replaces that decision, a recommended action's included: the
+question reads the revised task (the request and its corrections in order)
+the next time an answer arrives over an unread rest, and the guard may send
+one answer back under it, so a summary steered to "just tell me who wrote it"
+ends without the note, and a question widened to the whole article is read on.
+What the run read before the correction still counts. Short pages, a
+question about one part of the page, unsure readings, requests about selected
+text, pages whose content was read through a reader of its own source (the
+open video's transcript, the tab's PDF, the framed documents, the page's own
+address fetched), Act runs and conversations (their own whole-thread check) are
+not affected.
 
 When the model request fails after an Act run sent a submission, WebBrain reads
 the page itself and completes the run only while that submission is still the
@@ -1063,7 +1150,15 @@ follow) are batched: the decision model gets one question per item in chunks of
 of an expected item that only says it is missing ("unknown", "bilinmiyor", "—")
 is found this way once, at a successful done, among values of 40 characters or
 fewer; no sure answer leaves the value counted as given. Missing values are
-otherwise JSON null. Action names in progress rows and requested field names
+otherwise JSON null. A field the item itself has no value for (a profile with
+no bio) is recorded by name: the row lists it in `emptyFields` (names match
+ignoring case), it counts as answered and is not read. A later update that
+writes a different value for a listed field takes it off the list. A field
+that is null or absent and not listed was never filled and still blocks
+success, and the refusal tells the model how to list one. Rows that list the
+first required field and hold no value for it are left out of its duplicate
+check; a listed row that holds a value is still compared. Action names in
+progress rows and requested field names
 are the canonical names the models are given; another word for one is rejected
 (progress_update) or names no field (the requirement stays incomplete).
 
@@ -1203,7 +1298,7 @@ word list: Discord's channel composer is found by its channelTextArea
 container and a channel or contact is named by the longest text of its
 selected rail link that the composer's label also contains, LinkedIn's
 conversation list by its class, a formatting toolbar by its role, WhatsApp's
-contact drawer closes through its header's one named button, and a phone
+contact drawer closes through the named button that leads its header (the one before its title when the header also holds Edit), and a phone
 number in a composer's label is taken by its digits.
 
 Chrome's one trusted retry click on a generic element whose synthetic click
@@ -1232,7 +1327,18 @@ hints in `wb_user_memory_v1` using this v1 shape:
 `{ version, updatedAt, records: [{ id, text, kind, scope, confidence, source, createdAt, updatedAt, lastUsedAt, archivedAt }] }`.
 Allowed `kind` values are `preference`, `profile_hint`, and
 `workflow_preference`. Normalization drops malformed records, obvious secrets,
-page facts, attachment bodies, and duplicate normalized text.
+page facts, attachment bodies, and duplicate normalized text. `source` names
+who wrote a record's text: `manual` for `/memory --add` and an edit in
+Settings that changes the text, `auto` for auto-capture, including an
+auto-capture rewrite of a manual record. Saving the same words again (up to
+case and punctuation) takes the newer text and source, except that
+auto-capture repeating a `manual` record leaves its text, source and
+confidence alone. A `manual` record has confidence 1 (`/memory --add` saves
+it so, and a Settings edit that changes the text sets it). The sign-in
+password check takes only active `manual` records with confidence 1 as given
+by the user (`userAuthoredMemoryRecords`, `docs/security-model.md`); that
+leaves out records an older auto-capture rewrote without changing their
+source.
 
 The agent hydrates memory from local storage before the first handled message
 and listens for storage changes so live conversations refresh their system
@@ -1471,7 +1577,7 @@ promptTier                    → 'compact' | 'mid' | 'full'
 testConnection()              → { ok, error, model }
 ```
 
-`promptTier` drives both the action prompt and the normal tool subset. Local providers default to Mid, cloud providers are forced Full, and the legacy `useCompactPrompt` flag maps to Compact for existing configs. Dev mode is a separate conversation mode: Mid/Full Dev uses the selected Act tier plus `SYSTEM_PROMPT_DEV_APPENDIX`; Compact Dev is blocked before an LLM request is sent.
+`promptTier` drives both the action prompt and the normal tool subset. Local providers default to Mid (except the two local relays to the cloud, WebBrain Companion and the Local OpenAI-compatible Proxy, which default to Full), cloud providers are forced Full, and the legacy `useCompactPrompt` flag maps to Compact for existing configs. Dev mode is a separate conversation mode: Mid/Full Dev uses the selected Act tier plus `SYSTEM_PROMPT_DEV_APPENDIX`; Compact Dev is blocked before an LLM request is sent.
 
 Ollama, llama.cpp, LM Studio, and LocalAI resolve `supportsVision` from native
 server metadata before page enrichment. Explicit model/base-URL identities are
@@ -1484,6 +1590,20 @@ bypass detection. Chrome and Firefox share the same parsers and behavior.
 See `docs/providers-and-models.md`.
 
 ### Loop Detection (`agent.js`)
+
+The delivery checkpoint is separate from loop detection and the configured
+agent step limit. It counts individual observations, including parallel reads.
+After every four counted observations it asks the model to deliver an answer
+if possible. Interactive runs with terminal enforcement stop at 24 counted
+observations in Ask and eight in Act or Dev. The dispatcher uses the same
+limit to split parallel batches before dispatch. Managed and Compass runs
+retain advisory checkpoints.
+
+Ask tracks up to eight useful background reads per run in
+`collection-read-progress.js`. A new source or an unseen passage can spare
+one observation without clearing the accumulated count. The loop detector
+still checks each call. Both network readers use the same
+[search and continuation controls](agent-tools.md#background-research).
 
 Three independent detectors run after every tool call:
 
@@ -1589,7 +1709,7 @@ src/
 │   ├── manifest.json
 │   ├── skills/       # Packaged default skills
 │   └── src/          # Same structure, minus cdp/, offscreen/, recorder/
-└── vendor/           # Third-party libs (pdfjs, katex)
+└── vendor/           # Third-party libs (pdfjs, katex, tldts Public Suffix List)
 ```
 
 Both builds share the same adapter set, provider implementations, accessibility tree, and most tool code. The `src/shared/` pattern is intentionally avoided — files are duplicated between `chrome/` and `firefox/` so each build is self-contained and can be loaded directly without a build step for development.
@@ -1623,10 +1743,10 @@ from before modes with `systemOneEnabled` reads as On) to a configuration whose
 one thing Auto needs at run time, whether Ternary Bonsai 2 2B Vision is
 downloaded (Chrome only; Firefox's copy never finds it).
 
-The static decision-models card lives on the Decision tab of the Providers page
-(`ui/providers.html#decision`), outside the dynamic provider list on the LLM tab.
+The static decision-models card lives in Settings → Models → Decision
+(`ui/settings.html#decision`), outside the dynamic provider list in the LLM section.
 It never participates in chat model selection. Old `settings.html#multimodal`
-links open the Vision tab of the Providers page. `systemone-judge.js` owns the pinned HTTP contract,
+links open Settings → Models → Vision. `systemone-judge.js` owns the pinned HTTP contract,
 strict typed responses and a shared deadline for retries. `systemone-evidence.js`
 collects bounded allowlisted observations and invalidates them on page changes.
 Scheduler evaluation returns keep/downgrade/skip plus metadata, revalidates the
@@ -1686,8 +1806,13 @@ An action such as a submitted search field can lose its original-document
 verification while successfully navigating. When that result is successful,
 verified, marked `outcomeUnknown`, and reports a real URL change, a later
 successful read of the resulting URL can reconcile the generic plan-execution
-counter. A read from before the action, a failed read, or a different document
-cannot do so. This does not satisfy submit/send/publish/payment or site-workflow
+counter. A delivered Chrome native button click whose own navigation committed
+the new document (`ownNavigation`, for example a form POST redirected to the
+saved record) is reconciled the same way, though its local effect is not
+verified. In a managed bot-memory run the memory verification can credit the
+same press as well; both credits use its attempt key, so it counts once. A read
+from before the action, a failed read, or a different document cannot do so.
+This does not satisfy submit/send/publish/payment or site-workflow
 terminal contracts; those still require their existing bound evidence.
 
 Initial-page and automatic browser screenshots do not make the AX-only path

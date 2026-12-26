@@ -13,6 +13,21 @@ const pdfExtractionHostPath = path.join(root, 'src', 'chrome', 'src', 'offscreen
 const offscreenHtmlPath = path.join(root, 'src', 'chrome', 'src', 'offscreen', 'offscreen.html');
 const pdfjsVendorPath = path.join(root, 'src', 'chrome', 'vendor', 'pdfjs');
 
+function eventHub() {
+  const listeners = new Set();
+  return {
+    addListener: listener => listeners.add(listener),
+    removeListener: listener => listeners.delete(listener),
+    emit: (...args) => [...listeners].map(listener => listener(...args)),
+    get size() { return listeners.size; },
+  };
+}
+
+function addressEvents() {
+  return Object.fromEntries(['onBeforeRedirect', 'onResponseStarted', 'onErrorOccurred']
+    .map(name => [name, eventHub()]));
+}
+
 function buildSinglePagePdf(text) {
   const contents = `BT /F1 24 Tf 72 720 Td (${text}) Tj ET`;
   const objects = [
@@ -72,9 +87,19 @@ async function testPdfjsCompatFillsMissingBuiltIns() {
     delete Uint8Array.prototype.toBase64;
     delete Uint8Array.prototype.toHex;
     delete Response.prototype.bytes;
+    delete Promise.try;
     const existing = function getOrInsert() { return 'existing'; };
     Map.prototype.getOrInsert = existing;
     await import(${JSON.stringify(compatUrl)});
+
+    let called = false;
+    const promise = Promise.try((a, b) => { called = true; return a + b; }, 2, 3);
+    assert.equal(called, true);
+    assert.equal(await promise, 5);
+    await assert.rejects(Promise.try(() => { throw new Error('fixture'); }), /fixture/);
+    await assert.rejects(Promise.try(null), TypeError);
+    class DerivedPromise extends Promise {}
+    assert.ok(DerivedPromise.try(() => 1) instanceof DerivedPromise);
 
     assert.equal(Map.prototype.getOrInsert, existing, 'compat must not replace a method the browser has');
     assert.equal(Object.getOwnPropertyDescriptor(Math, 'sumPrecise').enumerable, false);
@@ -264,15 +289,32 @@ async function testPdfFacadeRequestsOffscreenExtractionAndPreservesClaudeBytes()
   const messages = [];
   let readyAttempts = 0;
   let fetchCalls = 0;
+  const webRequest = addressEvents();
+  const onMessage = eventHub();
   globalThis.chrome = {
+    webRequest,
     offscreen: { hasDocument: async () => true },
     runtime: {
+      id: 'trusted-extension',
+      getURL: path => `chrome-extension://trusted-extension/${path}`,
+      onMessage,
       sendMessage: async message => {
         messages.push(message);
         if (message.type === 'offscreen-pdf-extract-ready') {
           readyAttempts += 1;
           return readyAttempts < 3 ? undefined : { ok: true, ready: true };
         }
+        assert.equal(webRequest.onResponseStarted.size, 1, 'The service worker must watch before offscreen fetch starts.');
+        webRequest.onResponseStarted.emit({ url: message.url, tabId: -1, ip: '8.8.8.8' });
+        const verdictMessage = { type: 'offscreen-pdf-fetch-verdict', requestId: message.requestId };
+        const refused = await new Promise(resolve => {
+          onMessage.emit(verdictMessage, { id: 'trusted-extension', url: 'chrome-extension://trusted-extension/src/ui/settings.html' }, resolve);
+        });
+        assert.equal(refused.ok, false, 'Only the offscreen host may request a verdict.');
+        const verdict = await new Promise(resolve => {
+          onMessage.emit(verdictMessage, { id: 'trusted-extension', url: 'chrome-extension://trusted-extension/src/offscreen/offscreen.html' }, resolve);
+        });
+        assert.deepEqual(verdict, { ok: true });
         return {
           ok: true,
           result: {
@@ -312,20 +354,26 @@ async function testPdfFacadeRequestsOffscreenExtractionAndPreservesClaudeBytes()
     assert.equal(claudeResult._pdfBase64, 'BAUG');
     assert.equal(buildClaudeDocumentBlock(claudeResult._pdfBase64, 'fixture.pdf').source.data, 'BAUG');
     assert.equal(fetchCalls, 0);
-    assert.deepEqual(messages, [
+    assert.equal(onMessage.size, 0, 'Verdict listeners must be removed after extraction.');
+    assert.equal(webRequest.onResponseStarted.size, 0, 'Address listeners must be removed after extraction.');
+    for (const message of messages.filter(m => m.type === 'offscreen-pdf-extract')) {
+      assert.match(message.requestId, /^[0-9a-f-]{36}$/);
+      assert.equal(message.options.attachCookies, false);
+    }
+    assert.deepEqual(messages.map(({ requestId, credentials, ...message }) => message), [
       { type: 'offscreen-pdf-extract-ready' },
       { type: 'offscreen-pdf-extract-ready' },
       { type: 'offscreen-pdf-extract-ready' },
       {
         type: 'offscreen-pdf-extract',
         url: 'https://example.test/document.pdf',
-        options: { fromPage: 2, toPage: 4, maxChars: 5000, includeBase64: false },
+        options: { fromPage: 2, toPage: 4, maxChars: 5000, includeBase64: false, allowLocalNetwork: false, attachCookies: false },
       },
       { type: 'offscreen-pdf-extract-ready' },
       {
         type: 'offscreen-pdf-extract',
         url: 'https://example.test/document.pdf',
-        options: { fromPage: undefined, toPage: undefined, maxChars: undefined, includeBase64: true },
+        options: { fromPage: undefined, toPage: undefined, maxChars: undefined, includeBase64: true, allowLocalNetwork: false, attachCookies: false },
       },
     ]);
   } finally {
@@ -335,11 +383,462 @@ async function testPdfFacadeRequestsOffscreenExtractionAndPreservesClaudeBytes()
   }
 }
 
+async function testPdfVerdictSenderIsTheOffscreenDocument() {
+  const { isTrustedPdfVerdictSender } = await import(pathToFileURL(pdfExtractionModulePath).href);
+  const offscreenUrl = 'chrome-extension://trusted-extension/src/offscreen/offscreen.html';
+  const queries = [];
+  let contexts = [{ contextType: 'OFFSCREEN_DOCUMENT', documentUrl: offscreenUrl, documentId: 'OFFSCREEN-DOC' }];
+  const runtime = {
+    id: 'trusted-extension',
+    getURL: path => `chrome-extension://trusted-extension/${path}`,
+    getContexts: async filter => {
+      queries.push(filter);
+      if (contexts instanceof Error) throw contexts;
+      return contexts;
+    },
+  };
+  // Chrome: messages from the offscreen document carry no tab.
+  assert.equal(await isTrustedPdfVerdictSender({ id: runtime.id, url: offscreenUrl, documentId: 'OFFSCREEN-DOC' }, runtime), true);
+  assert.equal(queries.length, 0, 'A sender without a tab needs no context lookup.');
+  assert.equal(await isTrustedPdfVerdictSender({ id: 'other-extension', url: offscreenUrl }, runtime), false);
+  assert.equal(await isTrustedPdfVerdictSender({ id: runtime.id, url: runtime.getURL('src/ui/settings.html') }, runtime), false);
+  assert.equal(await isTrustedPdfVerdictSender(undefined, runtime), false);
+
+  // Murshid (Electron): the hidden offscreen window's messages carry tab details.
+  const electronSender = { id: runtime.id, url: offscreenUrl, frameId: 0, documentId: 'OFFSCREEN-DOC', tab: { id: 7, url: offscreenUrl } };
+  assert.equal(await isTrustedPdfVerdictSender(electronSender, runtime), true);
+  assert.deepEqual(queries, [{ contextTypes: ['OFFSCREEN_DOCUMENT'], documentUrls: [offscreenUrl] }]);
+  assert.equal(await isTrustedPdfVerdictSender({ ...electronSender, id: 'other-extension' }, runtime), false);
+  // A tab that loaded offscreen.html is another document.
+  assert.equal(await isTrustedPdfVerdictSender({ ...electronSender, documentId: 'TAB-DOC' }, runtime), false);
+  assert.equal(await isTrustedPdfVerdictSender({ ...electronSender, documentId: undefined }, runtime), false);
+  contexts = [{ contextType: 'OFFSCREEN_DOCUMENT', documentUrl: offscreenUrl }];
+  assert.equal(await isTrustedPdfVerdictSender({ ...electronSender, documentId: undefined }, runtime), false,
+    'A context without a documentId must not match a sender without one.');
+  contexts = [{ documentId: 'OFFSCREEN-DOC' }, { documentId: 'OFFSCREEN-DOC' }];
+  assert.equal(await isTrustedPdfVerdictSender(electronSender, runtime), false, 'The offscreen document must be unique.');
+  contexts = [];
+  assert.equal(await isTrustedPdfVerdictSender(electronSender, runtime), false);
+  contexts = new Error('getContexts failed');
+  assert.equal(await isTrustedPdfVerdictSender(electronSender, runtime), false);
+  assert.equal(await isTrustedPdfVerdictSender(electronSender, { id: runtime.id, getURL: runtime.getURL }), false,
+    'Without getContexts a sender with a tab cannot be identified.');
+}
+
+// Murshid runs the Chrome build in Electron, where the offscreen document is
+// a hidden window and its messages arrive with sender.tab set.
+async function testPdfFacadeAcceptsElectronOffscreenSender() {
+  const originalChrome = globalThis.chrome;
+  const webRequest = addressEvents();
+  const onMessage = eventHub();
+  const offscreenUrl = 'chrome-extension://trusted-extension/src/offscreen/offscreen.html';
+  const offscreenSender = { id: 'trusted-extension', url: offscreenUrl, frameId: 0, documentId: 'OFFSCREEN-DOC', tab: { id: 7, url: offscreenUrl } };
+  globalThis.chrome = {
+    webRequest,
+    offscreen: { hasDocument: async () => true },
+    runtime: {
+      id: 'trusted-extension',
+      getURL: path => `chrome-extension://trusted-extension/${path}`,
+      getContexts: async () => [{ contextType: 'OFFSCREEN_DOCUMENT', documentUrl: offscreenUrl, documentId: 'OFFSCREEN-DOC' }],
+      onMessage,
+      sendMessage: async message => {
+        if (message.type === 'offscreen-pdf-extract-ready') return { ok: true, ready: true };
+        webRequest.onResponseStarted.emit({ url: message.url, tabId: -1, ip: '8.8.8.8' });
+        const ask = sender => new Promise(resolve => {
+          onMessage.emit({ type: 'offscreen-pdf-fetch-verdict', requestId: message.requestId }, sender, resolve);
+        });
+        assert.deepEqual(await ask({ ...offscreenSender, tab: { id: 9, url: offscreenUrl }, documentId: 'TAB-DOC' }),
+          { ok: false, error: 'Unauthorized PDF response verification sender.' }, 'A tab that loaded offscreen.html is refused.');
+        // As the offscreen host does: read the bytes only on an ok verdict.
+        const verdict = await ask(offscreenSender);
+        if (verdict?.ok !== true) return { ok: false, error: verdict?.error || 'no verdict' };
+        return { ok: true, result: { success: true, title: 'Electron fixture', totalPages: 1, fromPage: 1, toPage: 1,
+          pageCount: 1, pages: ['fixture text'], hasExtractableText: true, truncated: false, byteLength: 3 } };
+      },
+    },
+  };
+  try {
+    const { extractPdfText } = await import(pathToFileURL(pdfToolsModulePath).href);
+    const result = await extractPdfText('https://example.test/document.pdf');
+    assert.equal(result.title, 'Electron fixture');
+    assert.equal(onMessage.size, 0, 'Verdict listeners must be removed after extraction.');
+    assert.equal(webRequest.onResponseStarted.size, 0, 'Address listeners must be removed after extraction.');
+  } finally {
+    if (originalChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = originalChrome;
+  }
+}
+
+async function testPdfCookieDomainsUseDocumentUrlsInBothBrowsers() {
+  const previous = { chrome: globalThis.chrome, browser: globalThis.browser };
+  try {
+    for (const name of ['chrome', 'firefox']) {
+      const scheme = name === 'chrome' ? 'chrome-extension:' : 'moz-extension:';
+      const runtime = { getURL: path => `${scheme}//trusted-extension/${path}` };
+      const viewer = url => `${runtime.getURL('src/ui/pdf-handler.html')}?url=${encodeURIComponent(url)}`;
+      let activeUrl;
+      const api = { runtime, tabs: { get: async () => ({ url: activeUrl }) } };
+      globalThis.chrome = api;
+      globalThis.browser = name === 'firefox' ? api : undefined;
+      const { pdfFetchCredentials } = await import(new URL(`../src/${name}/src/agent/pdf-tools.js`, import.meta.url));
+      activeUrl = viewer('https://private.example.com/document.pdf');
+      assert.equal(await pdfFetchCredentials('https://private.example.com/document.pdf', 7), 'include', name);
+      assert.equal(await pdfFetchCredentials(viewer('https://private.example.com/document.pdf'), 7), 'include', name);
+      assert.equal(await pdfFetchCredentials(viewer('https://mail.other.com/private.pdf'), 7), 'omit', name);
+      assert.equal(await pdfFetchCredentials('https://mail.other.com/private.pdf', 7), 'omit', name);
+      assert.equal(await pdfFetchCredentials('https://private.example.com/document.pdf'), 'omit', name);
+      activeUrl = viewer('javascript:alert(1)');
+      assert.equal(await pdfFetchCredentials(viewer('https://private.example.com/document.pdf'), 7), 'omit', name);
+      activeUrl = viewer('https://alice.github.io/a.pdf');
+      assert.equal(await pdfFetchCredentials(viewer('https://bob.github.io/b.pdf'), 7), 'omit', name);
+      // Tenants of shared hosts and second-level ccTLD registries outside the
+      // old hard-coded suffix list are separate sites too.
+      for (const [page, pdf, expected] of [
+        ['https://attacker.appspot.com/', 'https://victim.appspot.com/private.pdf', 'omit'],
+        ['https://attacker-bucket.s3.amazonaws.com/index.html', 'https://victim-bucket.s3.amazonaws.com/q3.pdf', 'omit'],
+        ['https://kisi.uni2.edu.tr/', 'https://obs.uni1.edu.tr/transcript.pdf', 'omit'],
+        ['https://www.uni1.edu.tr/', 'https://obs.uni1.edu.tr/transcript.pdf', 'include'],
+      ]) {
+        activeUrl = page;
+        assert.equal(await pdfFetchCredentials(pdf, 7), expected, `${name}: ${page} -> ${pdf}`);
+      }
+      await assert.rejects(pdfFetchCredentials(viewer('javascript:alert(1)'), 7), /must use http/);
+    }
+  } finally {
+    globalThis.chrome = previous.chrome;
+    globalThis.browser = previous.browser;
+  }
+}
+
+async function testPdfAddressChecksFailClosedBeforeReadingBytes() {
+  const previous = { chrome: globalThis.chrome, browser: globalThis.browser, fetch: globalThis.fetch };
+  try {
+    const { fetchPdfBytes } = await import(pathToFileURL(pdfExtractionModulePath).href);
+    let bodyReads = 0;
+    globalThis.fetch = async (_url, options) => {
+      assert.equal(options.redirect, 'manual');
+      assert.equal(options.credentials, 'omit');
+      return { ok: true, status: 200, arrayBuffer: async () => { bodyReads++; return new ArrayBuffer(1); } };
+    };
+    globalThis.chrome = { runtime: {} }; // Real offscreen documents have no webRequest.
+    await assert.rejects(fetchPdfBytes('https://public.example/p.pdf'), /verification is required/);
+    await assert.rejects(fetchPdfBytes('https://public.example/p.pdf', {
+      verifyResponse: async () => { throw new Error('blocked address'); },
+    }), /blocked address/);
+    assert.equal(bodyReads, 0, 'An absent or denied worker verdict must prevent body consumption.');
+    await fetchPdfBytes('https://public.example/p.pdf', { verifyResponse: async () => {} });
+    assert.equal(bodyReads, 1);
+    globalThis.fetch = async () => ({ ok: false, status: 404, statusText: 'Not Found' });
+    await assert.rejects(fetchPdfBytes('https://public.example/p.pdf', {
+      verifyResponse: async () => { throw new Error('blocked address'); },
+    }), /blocked address/, 'A blocked response must not disclose its HTTP status.');
+    globalThis.fetch = async () => ({ ok: false, type: 'opaqueredirect', status: 0 });
+    await assert.rejects(fetchPdfBytes('https://public.example/p.pdf'), /Redirect was not followed/);
+
+    for (const name of ['chrome', 'firefox']) {
+      const webRequest = addressEvents();
+      const api = { webRequest };
+      globalThis.chrome = api;
+      globalThis.browser = api;
+      const { watchFetchAddresses } = await import(new URL(`../src/${name}/src/network/network-tools.js`, import.meta.url));
+      const watcher = watchFetchAddresses('https://public.example/p.pdf#page=1', false, { requireAddress: true });
+      webRequest.onResponseStarted.emit({ tabId: -1, url: 'https://public.example/p.pdf' });
+      assert.match(await watcher.settledFailure('fetch', 1), /Cannot verify/);
+      webRequest.onResponseStarted.emit({ tabId: -1, url: 'https://public.example/p.pdf', ip: '127.0.0.1' });
+      assert.match(await watcher.settledFailure('fetch'), /blocked address/);
+      watcher.close();
+      assert.equal(webRequest.onResponseStarted.size, 0);
+      delete api.webRequest;
+      assert.equal(watchFetchAddresses('https://public.example/p.pdf', false, { requireAddress: true }), null);
+    }
+    const webRequest = addressEvents();
+    globalThis.browser = { webRequest, dns: { resolve: async () => ({ addresses: ['8.8.8.8'] }) } };
+    globalThis.fetch = async () => {
+      webRequest.onResponseStarted.emit({ tabId: -1, url: 'https://public.example/p.pdf', ip: '127.0.0.1' });
+      return { ok: true, status: 200, arrayBuffer: async () => { bodyReads++; } };
+    };
+    const firefox = await import(new URL('../src/firefox/src/agent/pdf-tools.js', import.meta.url));
+    await assert.rejects(firefox.fetchPdfBytes('https://public.example/p.pdf'), /blocked address/);
+    assert.equal(bodyReads, 1, 'Firefox must also discard a blocked response before reading it.');
+    assert.equal(webRequest.onResponseStarted.size, 0);
+  } finally {
+    globalThis.chrome = previous.chrome;
+    globalThis.browser = previous.browser;
+    globalThis.fetch = previous.fetch;
+  }
+}
+
+async function testFirefoxPdfProxyRequiresValidatedDestination() {
+  const previous = { browser: globalThis.browser, fetch: globalThis.fetch };
+  const url = 'https://public.example/proxied.pdf';
+  const firefox = await import(new URL('../src/firefox/src/agent/pdf-tools.js', import.meta.url));
+  try {
+    for (const [label, addresses, lookupFails, allowed, expectedFetches] of [
+      ['public destination through local HTTP proxy', ['93.184.216.34'], false, true, 1],
+      ['mixed public IPv4 and IPv6 answers', ['93.184.216.34', '2606:4700::1111'], false, true, 1],
+      ['loopback destination', ['127.0.0.1'], false, false, 0],
+      ['private destination mixed with public', ['93.184.216.34', '10.0.0.5'], false, false, 0],
+      ['metadata destination', ['169.254.169.254'], false, false, 0],
+      ['failed lookup', [], true, false, 0],
+      ['empty lookup', [], false, false, 0],
+      ['missing DNS API', null, false, false, 0],
+    ]) {
+      const webRequest = addressEvents();
+      let fetches = 0;
+      let bodyReads = 0;
+      globalThis.browser = {
+        webRequest,
+        ...(addresses === null ? {} : { dns: { resolve: async host => {
+          assert.equal(host, 'public.example');
+          if (lookupFails) throw new Error('Lookup failed');
+          return { addresses };
+        } } }),
+      };
+      globalThis.fetch = async (_url, options) => {
+        fetches++;
+        assert.equal(options.credentials, 'omit');
+        // Like Firefox, report the proxy socket, not the destination address.
+        // Deliver the event after headers to exercise the watcher wait path.
+        setTimeout(() => webRequest.onResponseStarted.emit({
+          tabId: -1, url, ip: '127.0.0.1',
+          proxyInfo: { type: 'http', host: '127.0.0.1', port: 8080 },
+        }), 5);
+        return { ok: true, status: 200, arrayBuffer: async () => { bodyReads++; return new Uint8Array([1, 2, 3]).buffer; } };
+      };
+      if (allowed) assert.deepEqual(await firefox.fetchPdfBytes(url), new Uint8Array([1, 2, 3]), label);
+      else await assert.rejects(firefox.fetchPdfBytes(url), /blocked address|Cannot verify/, label);
+      assert.equal(fetches, expectedFetches, label);
+      assert.equal(bodyReads, allowed ? 1 : 0, label);
+      assert.equal(webRequest.onResponseStarted.size, 0, `${label}: listeners must be removed`);
+    }
+    // A proxy event alone must never satisfy a strict watcher without the
+    // caller's explicit guarantee that destination validation has succeeded.
+    const webRequest = addressEvents();
+    globalThis.browser = { webRequest };
+    const { watchFetchAddresses } = await import(new URL('../src/firefox/src/network/network-tools.js', import.meta.url));
+    const watcher = watchFetchAddresses(url, false, { requireAddress: true });
+    webRequest.onResponseStarted.emit({ tabId: -1, url, ip: '127.0.0.1', proxyInfo: { type: 'http' } });
+    assert.match(await watcher.settledFailure('fetch', 1), /Cannot verify/);
+    watcher.close();
+  } finally {
+    globalThis.browser = previous.browser;
+    globalThis.fetch = previous.fetch;
+  }
+}
+
+async function testPdfExtractionSsrfAndCookieHardening() {
+  const { fetchPdfBytes } = await import(pathToFileURL(pdfExtractionModulePath).href);
+  const originalFetch = globalThis.fetch;
+  const originalBrowser = globalThis.browser;
+  const webRequest = addressEvents();
+  globalThis.browser = { webRequest, dns: { resolve: async () => ({ addresses: ['8.8.8.8'] }) } };
+  let lastFetchInit = null;
+  globalThis.fetch = async (url, init) => {
+    lastFetchInit = init;
+    webRequest.onResponseStarted.emit({ tabId: -1, url, ip: url.includes('127.0.0.1') ? '127.0.0.1' : '8.8.8.8' });
+    return new Response(new Uint8Array([37, 80, 68, 70]), { status: 200 });
+  };
+
+  try {
+    // 1. Always-blocked cloud metadata
+    await assert.rejects(
+      fetchPdfBytes('http://169.254.169.254/latest/meta-data/', { allowLocalNetwork: false }),
+      /Blocked link-local IPv4 \(cloud metadata\)/,
+    );
+    await assert.rejects(
+      fetchPdfBytes('http://169.254.169.254/latest/meta-data/', { allowLocalNetwork: true }),
+      /Blocked link-local IPv4 \(cloud metadata\)/,
+    );
+    await assert.rejects(
+      fetchPdfBytes('http://metadata.google.internal/computeMetadata/v1/', { allowLocalNetwork: true }),
+      /Blocked hostname/,
+    );
+
+    // 2. Local network blocked by default
+    await assert.rejects(
+      fetchPdfBytes('http://127.0.0.1:8080/secret.pdf', { allowLocalNetwork: false }),
+      /Blocked loopback IPv4/,
+    );
+    await assert.rejects(
+      fetchPdfBytes('http://localhost:3000/report.pdf', { allowLocalNetwork: false }),
+      /Blocked local hostname/,
+    );
+    await assert.rejects(
+      fetchPdfBytes('http://192.168.1.1/router.pdf', { allowLocalNetwork: false }),
+      /Blocked private IPv4/,
+    );
+    await assert.rejects(
+      fetchPdfBytes('http://10.0.0.5/doc.pdf', { allowLocalNetwork: false }),
+      /Blocked private IPv4/,
+    );
+
+    // 3. Local network allowed when explicitly opted in
+    const localBytes = await fetchPdfBytes('http://127.0.0.1:8080/secret.pdf', { allowLocalNetwork: true, verifyResponse: async () => {} });
+    assert.deepEqual(Array.from(localBytes), [37, 80, 68, 70]);
+
+    // 4. Scoped cookie credentials policy
+    await fetchPdfBytes('https://example.test/public.pdf', { attachCookies: false, verifyResponse: async () => {} });
+    assert.equal(lastFetchInit?.credentials, 'omit');
+    assert.equal(lastFetchInit?.redirect, 'manual');
+
+    await fetchPdfBytes('https://example.test/private.pdf', { attachCookies: true, verifyResponse: async () => {} });
+    assert.equal(lastFetchInit?.credentials, 'include');
+    assert.equal(lastFetchInit?.redirect, 'manual');
+
+    // 5. Reject manual redirect responses
+    globalThis.fetch = async () => ({
+      status: 302,
+      type: 'opaqueredirect',
+    });
+    await assert.rejects(
+      fetchPdfBytes('https://example.test/redirect.pdf'),
+      /Redirect was not followed because its target cannot be validated/,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.browser = originalBrowser;
+  }
+}
+
+async function testFirefoxPdfExtractionSsrfAndCookieHardening() {
+  const firefoxPdfToolsPath = path.join(root, 'src', 'firefox', 'src', 'agent', 'pdf-tools.js');
+  const { fetchPdfBytes } = await import(pathToFileURL(firefoxPdfToolsPath).href);
+  const originalFetch = globalThis.fetch;
+  const originalBrowser = globalThis.browser;
+  const webRequest = addressEvents();
+  globalThis.browser = { webRequest, dns: { resolve: async () => ({ addresses: ['8.8.8.8'] }) } };
+  let lastFetchInit = null;
+  globalThis.fetch = async (url, init) => {
+    lastFetchInit = init;
+    webRequest.onResponseStarted.emit({ tabId: -1, url, ip: url.includes('127.0.0.1') ? '127.0.0.1' : '8.8.8.8' });
+    return new Response(new Uint8Array([37, 80, 68, 70]), { status: 200 });
+  };
+
+  try {
+    // 1. Cloud metadata always blocked
+    await assert.rejects(
+      fetchPdfBytes('http://169.254.169.254/latest/meta-data/', { allowLocalNetwork: true }),
+      /Blocked link-local IPv4 \(cloud metadata\)/,
+    );
+
+    // 2. Loopback blocked without opt-in
+    await assert.rejects(
+      fetchPdfBytes('http://127.0.0.1:8080/secret.pdf', { allowLocalNetwork: false }),
+      /Blocked loopback IPv4/,
+    );
+
+    // 3. Loopback permitted with opt-in
+    const localBytes = await fetchPdfBytes('http://127.0.0.1:8080/secret.pdf', { allowLocalNetwork: true });
+    assert.deepEqual(Array.from(localBytes), [37, 80, 68, 70]);
+
+    // 4. Scoped cookie credentials policy
+    await fetchPdfBytes('https://example.test/public.pdf', { attachCookies: false });
+    assert.equal(lastFetchInit?.credentials, 'omit');
+    assert.equal(lastFetchInit?.redirect, 'manual');
+
+    await fetchPdfBytes('https://example.test/private.pdf', { attachCookies: true });
+    assert.equal(lastFetchInit?.credentials, 'include');
+    assert.equal(lastFetchInit?.redirect, 'manual');
+
+    // 5. Reject manual redirect responses
+    globalThis.fetch = async () => ({
+      status: 302,
+      type: 'opaqueredirect',
+    });
+    await assert.rejects(
+      fetchPdfBytes('https://example.test/redirect.pdf'),
+      /Redirect was not followed because its target cannot be validated/,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.browser = originalBrowser;
+  }
+}
+
+// The Firefox build parses PDFs in the background page with the vendored
+// PDF.js, which transfers the input buffer to its worker and so detaches the
+// caller's Uint8Array. The Claude document must still carry the whole file.
+async function testFirefoxReadPdfKeepsClaudeBytesAfterPdfjsDetachesThem() {
+  const previous = { browser: globalThis.browser, fetch: globalThis.fetch };
+  const hadDomMatrix = 'DOMMatrix' in globalThis;
+  const url = 'https://example.com/paper.pdf';
+  const pdf = buildSinglePagePdf('Hello from Firefox');
+  const fetchedBuffers = [];
+  const webRequest = addressEvents();
+  // The modern PDF.js build needs a DOMMatrix while it evaluates; see above.
+  if (!hadDomMatrix) globalThis.DOMMatrix = class DOMMatrix {};
+  globalThis.browser = {
+    webRequest,
+    dns: { resolve: async () => ({ addresses: ['93.184.216.34'] }) },
+    runtime: { getURL: relative => pathToFileURL(path.join(root, 'src', 'firefox', relative)).href },
+    tabs: { get: async id => ({ id, url }) },
+  };
+  globalThis.fetch = async fetchUrl => {
+    webRequest.onResponseStarted.emit({ tabId: -1, url: fetchUrl, ip: '93.184.216.34' });
+    return {
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => {
+        const buffer = pdf.slice().buffer;
+        fetchedBuffers.push(buffer);
+        return buffer;
+      },
+    };
+  };
+  try {
+    const { extractPdfText } = await import(new URL('../src/firefox/src/agent/pdf-tools.js', import.meta.url));
+    const plain = await extractPdfText(url, {}, { tabId: 71 });
+    assert.deepEqual(plain.pages, ['Hello from Firefox']);
+    assert.equal(fetchedBuffers.at(-1).byteLength, 0,
+      'Fixture precondition: PDF.js must detach the fetched buffer, or this test no longer covers the bug.');
+    assert.equal(plain.byteLength, pdf.length, 'byteLength must be read before PDF.js detaches the bytes.');
+    assert.equal('_pdfBytes' in plain, false, 'Without a Claude provider no document copy is kept.');
+
+    const withDocument = await extractPdfText(url, { includeDocument: true }, { tabId: 71 });
+    assert.equal(withDocument.byteLength, pdf.length);
+    assert.deepEqual(withDocument._pdfBytes, pdf, 'The document copy must be the fetched PDF, not a detached array.');
+
+    const { Agent } = await import(new URL('../src/firefox/src/agent/agent.js', import.meta.url));
+    class AnthropicProvider { config = { model: 'claude-test' }; }
+    class OpenAIProvider { config = { model: 'text-test' }; }
+    const claude = await new Agent({ getActive: () => new AnthropicProvider() })
+      ._executeToolImpl(71, 'read_pdf', { url });
+    assert.equal(claude.success, true, claude.error);
+    assert.equal(claude.method, 'pdf_text+claude_document');
+    assert.equal(claude.byteLength, pdf.length);
+    assert.equal('_pdfBytes' in claude, false, 'Raw bytes must not reach the stringified tool result.');
+    assert.equal(claude._attachDocument.type, 'document');
+    assert.equal(claude._attachDocument.source.media_type, 'application/pdf');
+    assert.deepEqual(new Uint8Array(Buffer.from(claude._attachDocument.source.data, 'base64')), pdf,
+      'Claude must receive the whole PDF, not an empty document block.');
+
+    const other = await new Agent({ getActive: () => new OpenAIProvider() })
+      ._executeToolImpl(71, 'read_pdf', { url });
+    assert.equal(other.success, true, other.error);
+    assert.equal(other.method, 'pdf_text');
+    assert.equal(other.byteLength, pdf.length);
+    assert.equal(other._attachDocument, undefined);
+    assert.equal('_pdfBytes' in other, false);
+  } finally {
+    if (!hadDomMatrix) delete globalThis.DOMMatrix;
+    globalThis.browser = previous.browser;
+    globalThis.fetch = previous.fetch;
+  }
+}
+
 const tests = [
+  ['Firefox read_pdf keeps the Claude document bytes after PDF.js detaches them', testFirefoxReadPdfKeepsClaudeBytesAfterPdfjsDetachesThem],
+  ['Chrome PDF extraction enforces SSRF checks, redirect rejection and scoped cookies', testPdfExtractionSsrfAndCookieHardening],
+  ['Firefox PDF extraction enforces SSRF checks, redirect rejection and scoped cookies', testFirefoxPdfExtractionSsrfAndCookieHardening],
+  ['Firefox PDF proxy reads require validated destination DNS answers', testFirefoxPdfProxyRequiresValidatedDestination],
+  ['PDF cookie scope compares unwrapped document domains in Chrome and Firefox', testPdfCookieDomainsUseDocumentUrlsInBothBrowsers],
+  ['PDF address checks require an observed address and discard denied bodies', testPdfAddressChecksFailClosedBeforeReadingBytes],
   ['MV3 PDF extraction uses the shared offscreen host', testMv3PdfExtractionUsesTheSharedOffscreenHost],
   ['PDF extraction rejects unsafe URLs and untrusted senders', testPdfUrlAndSenderBoundaries],
   ['PDF extraction preserves bounded page metadata and truncation', testPdfExtractionPreservesBoundedPageMetadataAndTruncation],
   ['PDF facade waits for host readiness and reuses Claude bytes', testPdfFacadeRequestsOffscreenExtractionAndPreservesClaudeBytes],
+  ['PDF verdicts go only to the offscreen document, with or without sender.tab', testPdfVerdictSenderIsTheOffscreenDocument],
+  ['PDF facade accepts the offscreen document of an Electron host (Murshid)', testPdfFacadeAcceptsElectronOffscreenSender],
   ['Vendored PDF.js extracts text through the compat entry points', testVendoredPdfjsExtractsTextThroughCompatEntryPoints],
   ['PDF.js compat fills missing built-ins without replacing native ones', testPdfjsCompatFillsMissingBuiltIns],
 ];

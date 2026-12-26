@@ -10,6 +10,7 @@ for its available flags.
 | Command | What it does |
 |---------|--------------|
 | `/help` | Show the list of available commands |
+| `/prompts [search]` | Search, insert and manage saved prompts on this device |
 | `/ask` | Switch to Ask mode before sending |
 | `/act` | Switch to Act mode before sending |
 | `/dev` | Switch to Dev mode before sending |
@@ -36,22 +37,55 @@ for its available flags.
 | `/teach --end` | Stop teaching and compile the captured actions into a value-free saved workflow |
 | `/allow-api` | **Per-conversation API mutation override.** See [below](#allow-api). |
 | `/foreground [prompt]` | Run one local task in the foreground for visual compatibility |
-| `/dangerously-skip-permissions` | **Global permission-prompt bypass.** Turns off `Ask before consequential actions` without opening Settings. WebBrain will act without per-site prompts until you re-enable the setting (the Permissions page, or the warning button next to the microphone in the side panel composer). A permission card's **Dangerously skip permissions** button does the same, or turns prompts off only until the browser closes. |
+| `/dangerously-skip-permissions` | **Global permission-prompt bypass.** Turns off `Ask before consequential actions` without opening Settings. WebBrain will act without per-site prompts until you re-enable the setting (Settings → Permissions & privacy, or the warning button next to the microphone in the side panel composer). A permission card's **Dangerously skip permissions** button does the same, or turns prompts off only until the browser closes. |
 | `/compact` | Force context compaction for the current conversation |
 | `/verbose` | Toggle verbose/compact tool display |
 | `/reset` | Clear the conversation and all per-conversation flags |
 | `/print` | Open the current page's native print dialog |
-| `/screenshot [--full-page]` | Capture the visible tab, or the full scrollable page with `--full-page` (Firefox requires the optional trusted-automation companion) |
+| `/screenshot [--full-page]` | Capture the visible tab. Use `--full-page` or `--full-screen` for the whole page, including scrollable panels. Firefox requires the optional trusted-automation companion for full-page capture. |
 | `/record [--full-screen] [--hide-recording-indicator] [--transcribe]` | Record the current tab, or a selected screen/window with `--full-screen` (Chrome only); add `--hide-recording-indicator` to hide the banner or `--transcribe` to save a transcript after stop |
 | `/export [--traces [--full] \| --config]` | Download version-stamped conversation Markdown, export the version-stamped tool chain with `--traces`, add `--full` for the complete stored session JSON including screenshots, or export a Settings snapshot with `--config` |
-| `/import <json>` | Import a Settings snapshot pasted inline |
-| `/import --file` | Choose and import a Settings snapshot JSON file |
+| `/import [--replace] <json>` | Merge a Settings snapshot pasted inline into your current Settings: only the settings in the snapshot change. Add `--replace` to restore it as a full snapshot instead |
+| `/import --file [--replace]` | Choose a Settings snapshot JSON file and import it the same way |
 | `/profile` | Toggle profile auto-fill on/off without opening Settings |
 | `/vision` | Toggle vision mode (screenshot understanding) on the active provider |
 
-## Full-page screenshots on Firefox
+## Mark up a screenshot
 
-Install the [local companion](../firefox-companion/README.md) and enable Firefox trusted automation in Settings before using `/screenshot --full-page`. The capture stays local until you attach it to a message, and Save as exports a PNG. It captures the currently loaded document, including content outside the viewport; it does not scroll to load an infinite feed. Very large pages return an explicit size error. If the privacy scan cannot verify stable sensitive-field geometry, the preview remains saveable but is not attached to the composer. Ordinary `/screenshot` needs no companion.
+On a screenshot result, choose **Mark up**. Select **Arrow**, **Highlight** or
+**Cover**, then drag across the preview. You can also move the cursor with the
+arrow keys, hold Shift for single-pixel steps, and press Enter at the start and
+end. Undo the last mark with Ctrl+Z or Cmd+Z.
+
+**Save PNG copy** downloads a flat image with your marks. Only the downloaded
+copy changes. The original in chat and any attachment queued for your next
+message still contain the original pixels. To share the covered copy, remove
+the original attachment and select the saved PNG.
+
+For large captures, the editor shows the original and output dimensions.
+The copy is limited to 16 million pixels and 16,384 pixels per side.
+
+## Full-page screenshots
+
+`/screenshot --full-screen` and `/screenshot --full-page` produce one PNG. WebBrain scrolls independent vertical panels such as chat histories, combines their contents with the surrounding page, and restores the scroll positions. Leave the tab unchanged during capture. A warning appears if the content keeps growing or the capture reaches its limit. Very long conversations may be scaled down to fit one image.
+
+### Firefox
+
+Install the [local companion](../src/firefox-companion/README.md) and enable Firefox trusted automation in Settings → Bridge before using either full-page option. Firefox captures the loaded document, including content outside the viewport. WebBrain then scrolls the panels inside it. Very large documents can exceed the companion's size limit.
+
+The capture stays local until you attach it to a message. If the privacy scan cannot verify sensitive-field positions, you can still save the PNG locally. Ordinary `/screenshot` needs no companion.
+
+## Saved prompts
+
+Type `/prompts` to create or manage reusable prompts. Add a search term, such
+as `/prompts meeting`, to filter by name or text. **Insert** puts a copy in
+the current conversation's empty composer. Edit the draft and send it when
+you are ready. Inserting a prompt leaves the saved version unchanged.
+
+WebBrain keeps up to 50 prompts in local extension storage. A name can contain
+up to 80 characters and a prompt up to 8,000. Keep secrets out of saved text.
+The library is unavailable in private windows. It accepts plain prompts and
+rejects slash commands and trailing recording or screenshot instructions.
 
 ## `/watch`
 
@@ -139,6 +173,11 @@ version:
   JSON is plaintext and should be stored securely.** Device-bound Cloud Sync
   sessions/device IDs, conversations, traces, scheduled jobs, usage counters,
   and accumulated spend are not exported.
+- **`/import` merges.** Only the settings that appear in the file change, and
+  providers merge by ID, so a file that carries a single model or provider
+  leaves everything else alone. `/import --replace` restores a full snapshot
+  instead: settings missing from the file return to their defaults and
+  providers it does not name are removed.
 - **Saved workflows** use a separate `webbrain-workflow/1` schema; they are not
   raw trace replays. Historical `ref_id` values, action CSS selectors,
   coordinates, query strings, fragments, and typed field values are excluded.

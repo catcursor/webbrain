@@ -15913,7 +15913,7 @@ const ADAPTERS = [
 - On the release form, use named controls rather than unstable indexes (never reuse remembered element #38). The release body is a CodeMirror editor: click its "Describe this release" surface before typing. Read current upload status with filter="visible"; filter="all" also includes hidden loading/error templates, which do not establish an active failure.
 - Release binaries on both /releases/new and /releases/edit/<tag>: call \`get_interactive_elements\` and use the exact selector on the asset input record (normally #releases-upload). The other file input belongs to Markdown attachments. Reuse each saved downloadId with \`upload_file\`; never guess a name selector or use generic input[type="file"]. After each attachment, inspect the visible asset row/status before attaching the next file. Finish with "Publish release", "Save draft", or "Update release" as requested, then verify every filename on the saved release page; navigating away before saving loses staged changes.
 - Files in a /tree/.../<folder> view (e.g. /tree/main/dist) can be downloaded via raw URLs of the form https://github.com/<owner>/<repo>/raw/<branch>/<path>. Once downloaded, the file is on local disk; do not re-download to "verify".
-- Creating a pull request: when no exact title was supplied, prefer the title field's Copilot button; for a blank description, prefer Copilot > "Summary". Review both suggestions and add missing rationale/testing context. Summary ignores existing description text, so preserve repository templates and user content; if Copilot is unavailable, draft normally. PR descriptions/comments use CodeMirror with a separate Markdown preview.
+- Creating a pull request: when no exact title was supplied, prefer the title field's Copilot button. For a blank description, prefer Copilot > "Summary". Summary ignores existing description text, so preserve repository templates and user content. Verify suggestions against the comparison. Name only observed changed files, describe internals only from inspected diffs and report tests only from observed results. Otherwise keep a short sync summary using verified refs and commit count. PR descriptions/comments may use CodeMirror with a separate Markdown preview. Before merging, distinguish conflicts from CI. Honor requested prerequisites on the current head commit. Mention already visible failures or pending checks without extra reads.
 - File browser: pressing "t" opens the fuzzy file finder (faster than navigating folders). When editing a repository file, verify the complete editor value before clicking "Commit changes"; then open or observe the new /commit/<sha> link so WebBrain can verify the raw file at that exact commit and reject duplicated or partial content.
 - Settings/admin actions often require re-entering the repo name as a confirmation — read the modal carefully.`,
   },
@@ -16164,7 +16164,9 @@ const ADAPTERS = [
     category: 'general',
     matches: (url) => /^https?:\/\/docs\.google\.com\/document\//.test(url),
     notes: `
-- The document body is a canvas-rendered editor (NOT a normal contenteditable). Direct DOM typing usually fails. Use the floating textbox that appears when you click into the doc, or use keyboard shortcuts.
+- The document body is a canvas-rendered editor (NOT a normal contenteditable). Direct DOM typing usually fails, and get_accessibility_tree sees menus/toolbar rather than body paragraphs. Use the floating textbox that appears when you click into the doc, or use keyboard shortcuts.
+- To READ the full document body reliably on /document/d/<DOC_ID>/..., call fetch_url on \`https://docs.google.com/document/d/<DOC_ID>/mobilebasic\` (continuing with offset/nextOffset while hasMore is true) or call read_page on the active tab (note: read_page on canvas Docs reads the initial page-load snapshot, not edits made after load).
+- When the user asks to suggest edits or tracked changes without overwriting their text, switch the toolbar mode dropdown from "Editing" to "Suggesting" before typing, or present "Before → After" suggestions in chat.
 - Comments are in the right margin; click the comment icon to open the comment panel.
 - Real-time collaboration means the cursor and text shift while you read. Re-read after a delay if a write seems lost.`,
   },
@@ -16289,15 +16291,14 @@ const ADAPTERS = [
     },
     fullPageCapture: { infiniteScroll: isTwitterInfiniteScrollUrl },
     notes: `
+- For follows, open https://x.com/<handle> without @. Match the exact @handle in the profile header. Click its "Follow" once and verify "Following" or "Requested" there. Report "Requested" as awaiting approval. Never click "Following", "Unfollow" or "Requested" to follow.
 - On /i/chat/<conversation>, the DM composer stays visible after sending. Verify the exact new outgoing message and its sent status in the same conversation; do not resend because the composer remains open.
-- The public post composer is a contenteditable, not a textarea. Character count is enforced client-side at 280 (or higher for Premium).
-- On /compose/post, call wait_for_stable before filling the composer. After typing, re-read the visible accessibility tree and require the Post control to be enabled (no disabled=true) before clicking it.
+- On /compose/post, call wait_for_stable before filling the contenteditable composer (280 characters or more for Premium). Re-read the visible accessibility tree and require Post to be enabled (no disabled=true) before clicking it.
 - Media attaches through the hidden input[data-testid="fileInput"] beside "Add photos or video": pass it to upload_file and never click that button, which opens an OS file dialog. While a composer dialog is open (/compose/post or a reply dialog), the timeline behind it keeps an identical input, so use the selector [role="dialog"] input[data-testid="fileInput"] (as of 2026-10).
 - If the exact text is visible but Post remains disabled, keep the composer open and refill the editor with type_text({selector:"[data-testid=\\\"tweetTextarea_0\\\"]", text:"<exact complete post>", clear:true}); this uses the trusted Chrome typing path. Do not dismiss the composer to recover.
 - A click_ax result with verified:false or no observable posting evidence is not proof that the post was published. Keep the composer open and verify a new status URL or matching feed item before reporting success.
 - The timeline is virtualized — tweets scroll out of the DOM. To find a specific tweet, use search, don't scroll.
-- "Reply", "Retweet", "Like" icons are below each tweet; the share menu has "Copy link" for permalinks.
-- Quote tweets vs reposts: the retweet icon opens a menu with both options.`,
+- Below each tweet, use the retweet menu for Quote or Repost, the share menu for "Copy link", or the Reply and Like icons.`,
   },
   {
     name: 'weibo',
@@ -16361,7 +16362,7 @@ const ADAPTERS = [
   {
     name: 'bluesky',
     category: 'general',
-    revision: 1,
+    revision: 2,
     regions: ['global'],
     jobs: ['publish-post'],
     workflow: {
@@ -16374,21 +16375,21 @@ const ADAPTERS = [
           requiresSubmission: true,
           requiresLedger: false,
           stages: ['access_gate', 'fill', 'review', 'commit', 'verify', 'deliver'],
-          successEvidence: ['The reviewed post appears on the intended account with matching text and a stable post URL.'],
+          successEvidence: ['The reviewed post appears on the intended account profile or post URL with matching text and a new post link.'],
           partialEvidence: ['The verified composer content and exact account, validation, publication, or verification blocker are reported.'],
         },
       },
     },
     matches: (url) => /^https?:\/\/(www\.)?bsky\.app\//.test(url),
     notes: `
-- The composer opens from "Compose new post" (also the "New Post" button on wider layouts) and renders as a dialog over the current feed; the URL does not change while it is open.
-- The post body is a contenteditable rich-text editor, not a textarea. Use set_field / type_ax against the composer textbox ref rather than clicking into it by coordinates. Re-read it after filling and verify the complete text, mentions, link card, media, language, and account before publishing.
+- For follows, use /profile/<full-handle> with the exact domain. For a bare name or XRPC error, search for the account. Never guess a .bsky.social suffix or retry a broken profile URL. Ask the user to confirm incomplete or ambiguous handles before acting.
+- Match the exact handle in the profile header. Click its "Follow" once and verify "Following" or "Unfollow" there. Never click either of those states to follow.
+- "Compose new post" or "New Post" opens a dialog without changing the URL. Check the live counter. Exceeding 300 characters disables "Post".
+- The post body is a rich-text editor. In Vision mode, use type_text directly when WebBrain reports that the editor in the composer is focused. With a textbox ref, use set_field or type_ax. Re-read it after filling and verify the complete text, mentions, link card, media, language, and account before publishing.
 - Images attach through a hidden <input type=file> behind "Add media to post" / "Add images". Do NOT click that control to open an OS file dialog — call upload_file with the file input's selector and the downloadId or absolute path, which attaches the file without any dialog. Alt text is a separate per-image control; add it only when requested.
 - For public video downloads, call an enabled \`download_public_media\` skill first with the exact /profile/<handle-or-DID>/post/<id> permalink; on a feed/profile, inspect the visible target and its post link first. FreeSkillz assembles HLS into one MP4 with audio on its server. Use \`download_social_media\` only if the skill is unavailable or actually fails.
-- Bluesky enforces a 300-character graphene limit and shows a live counter; a post over the limit leaves "Post" disabled rather than reporting an error.
-- "Post" (labelled "Publish post") commits. There is no <form> submit: the composer closes and the new post is inserted into the feed via XHR, so a closed composer alone is not proof.
-- Treat a cleared or closed composer as an intermediate signal only. Require one new bsky.app/profile/<account>/post/<id> link whose post card contains the complete reviewed text.
-- Report publication only after the post is reachable at its own /profile/<handle>/post/<id> URL under the intended handle, with the requested text and any attached image visible there.`,
+- "Post" (labelled "Publish post") commits via XHR. A cleared or closed composer alone proves nothing. Ignore the brief "View" toast. If the new post is absent, navigate directly to https://bsky.app/profile/<handle> for a fresh fetch. The sidebar Profile icon can show stale data. Reload that profile once if the feed still looks stale.
+- Once a single new post card under the intended handle appears on the profile feed with the complete reviewed text and any attached image, verification is complete — do not click into its /profile/<handle>/post/<id> permalink unless the text is truncated, you are verifying a reply/thread, or the user explicitly asked for the post URL.`,
   },
   {
     name: 'reddit',
@@ -16397,10 +16398,13 @@ const ADAPTERS = [
     fullPageCapture: { infiniteScroll: isRedditInfiniteScrollUrl },
     notes: `
 - Prefer old.reddit.com — its DOM is simpler and easier to automate. If you land on www.reddit.com or new.reddit.com, navigate to the old.reddit.com equivalent first (swap the subdomain, keep the path).
-- old.reddit.com and new.reddit.com have completely different DOMs. Check the URL before assuming selectors.
-- Comments are nested deeply; "load more comments" links require clicking to expand.
-- Voting requires being logged in; the up/down arrows are siblings of each post/comment.
-- Post composer: title, body (markdown editor), flair selector. "Submit" button is at the bottom.`,
+- On old.reddit.com /r/<subreddit>/submit, choose the "text" tab for a text/self post before filling the separate title and Markdown body textareas. Modern Reddit has a different composer; check the URL first.
+- Before opening old Reddit's flair picker, scroll the "choose a flair" row into the upper half of the viewport so the popup and its bottom button fit. After scrolling, observe the new positions before clicking.
+- Old Reddit post flair is a two-step popup, not a native select: click "select", choose the appropriate flair, then explicitly click the popup's "apply" button. Clicking an option only previews it; clicking outside dismisses the popup without applying it.
+- Choosing a flair inserts a preview and "(remove flair)" row ABOVE "apply", moving that button DOWN. Re-read the picker for a fresh AX reference in element mode, or call take_screenshot in vision mode, then single-click the actual current "apply" button. Do not reuse its pre-selection coordinates, press Enter on the option, or double-click the option to apply it.
+- A flair chip can appear on the main form even before it is applied. After explicitly clicking "apply", verify that the popup closes and the intended flair remains. If submit reports "Your post must contain post flair.", preserve the title/body, reopen the picker and explicitly apply the intended flair before retrying submit.
+- Submit only after applying any required flair. Verify the resulting /r/<subreddit>/comments/<id>/ permalink and posted title/body in the intended community before marking that item published or moving to the next subreddit; observe the result before retrying a submit.
+- Comments are nested deeply; "load more comments" links require clicking to expand.`,
   },
   {
     name: 'youtube',
@@ -17355,9 +17359,10 @@ const ADAPTERS = [
     matches: (url) => /^https?:\/\/docs\.google\.com\/spreadsheets\//.test(url),
     notes: `
 - The cell grid is canvas-rendered. get_accessibility_tree returns essentially nothing for cell content — the tree shows menus, toolbar, and the formula bar, but not the cells themselves. Do NOT try to "read the data" by querying the tree; that returns empty.
-- The formula bar (visible in the tree, labeled by current cell) DOES expose the active cell's value. To READ a cell: click the cell first (keyboard arrows or a coordinate click on the visible grid), then read the formula bar.
+- For bulk READS of a sheet on /spreadsheets/d/<SHEET_ID>/..., call fetch_url on \`https://docs.google.com/spreadsheets/d/<SHEET_ID>/gviz/tq?tqx=out:csv\` (append \`&gid=<GID>\` when \`#gid=<GID>\` or \`?gid=<GID>\` is in the URL) or \`https://docs.google.com/spreadsheets/d/<SHEET_ID>/htmlview\`, continuing with offset/nextOffset while hasMore is true.
+- The formula bar (visible in the tree, labeled by current cell) DOES expose the active cell's value. To READ a single cell or formula in the UI: click the cell first (keyboard arrows, name box, or a coordinate click on the visible grid), then read the formula bar.
 - To WRITE a cell: click into the cell, type — input goes into the cell. Or click into the formula bar (in the tree) directly. Enter commits and moves down; Tab commits and moves right.
-- For bulk reads / writes / formulas across many cells, the AX-tree path is too slow and brittle. Surface this to the user honestly: "Sheets cells are canvas-rendered; for bulk operations I can navigate cell-by-cell but you may want to do it yourself or paste a CSV." Don't pretend you can read a 100-row range fast.
+- For bulk writes across many cells, the AX-tree path is too slow and brittle. Surface this to the user honestly: "Sheets cells are canvas-rendered; for bulk writes I can navigate cell-by-cell or generate a CSV/formula for you to paste."
 - Menus (File, Edit, View, Insert, Format, Data, Tools, Extensions, Help) ARE in the tree — they're standard HTML menus. The toolbar (bold, color, sum, etc.) also surfaces.
 - Ranges and named ranges: Data > Named ranges. The name box (left of the formula bar) jumps to a range.`,
   },
@@ -17655,6 +17660,8 @@ const ADAPTERS = [
 - @mentions trigger an autocomplete dropdown — type @ + a few letters, pick from the list. Pinging the wrong person is a real social cost; verify the suggestion before submit.
 - Slash commands (/, then command name); per-server bots add their own. The command list popup appears as you type /.
 - Message input is a contenteditable div (rich text). Use set_field or click + type_text. Enter sends by default; Shift+Enter inserts a newline.
+- Forum channels (e.g. showcase/help channels showing a "New Post" button and post cards) open a split-pane post composer with a separate "Post Title" textarea, message body editor, tags, and "Post" button — \`chat_observe\` returns \`chat_root_unverified\` on forum views, so click and type into the title/body fields directly instead of calling \`chat_observe\`.
+- When composing a post or message that references external URLs, read those URLs with \`fetch_url\` or \`research_url\` rather than \`navigate\` on the Discord tab, which discards unsaved drafts.
 - Threads (replies branching from a message) live inside channels; opening one reveals a side pane.
 - Reactions appear on hover for each message; the smiley + button on hover opens the emoji picker. Reveal-on-hover affordances — use \`hover\` if the model can't see the buttons.
 - 2FA, security tokens, payment / Nitro flows should be surfaced to the user — high-stakes.`,
@@ -17667,6 +17674,7 @@ const ADAPTERS = [
 - First-time setup REQUIRES the user to scan a QR code with their phone's WhatsApp app. The agent CANNOT scan a QR code — if the QR is on screen, surface it to the user and stop. Don't loop waiting for it to disappear.
 - Once linked, layout is: conversation list on the LEFT (chats sorted by recency), active conversation on the RIGHT.
 - Message input is a contenteditable div at the bottom of the conversation. set_field works; Enter sends by default.
+- Use a phone number beginning with + or 00 and its country code. For an unqualified local number, ask for the country code before opening a chat. For a new chat by number, navigate to https://web.whatsapp.com/send?phone=<country code and number, digits only>. Copy every digit from the requested recipient. A chat-list search with no matches does not establish that the number is unregistered. Wait for the conversation or WhatsApp's invalid-number notice. The link opens a chat; confirm the open contact before sending. If the user explicitly requires a matching name as well, verify it.
 - Open the recipient's chat first: click_ax its row in the chat list, or search for them. Then, before sending or attaching, confirm the contact: click_ax the contact name in the chat header, and close the Contact info panel it opens with that panel's own Close button. Until then message actions are blocked, and the blocked result names the exact control. One run confirms one chat.
 - Emoji picker, attachment button (paperclip), voice-note (mic) sit to the left/right of the input.
 - Search at the top of the conversation list searches across all chats (people, group names, message content).
@@ -17967,6 +17975,17 @@ const ADAPTERS = [
   ...CMS_ADAPTERS,
 ];
 
+// A PR conversation has its own controls. Avoid sending release, account
+// setup and file editing instructions to the planner for this page.
+const GITHUB_LIST_NOTES = `
+- Use the pull request number and repository to identify the requested PR. If ambiguous, clarify before acting. Open the conversation for live merge status. A review or list badge cannot establish mergeability.`;
+
+const GITHUB_PULL_NOTES = `
+- On the PR conversation, use the current merge panel and named controls. For a requested merge, check the target, conflicts and required checks. Honor user prerequisites on the current head commit. If uncertain, inspect the relevant control or checks directly.
+- Current widget status takes precedence over historical reviews. For a merge-only request, report a confirmed conflict and disabled merge as partial now. Do not open Resolve conflicts, inspect diffs or investigate further unless requested. A permission denial applies to this session.
+- Prefer the panel's scroll hint over paging through comments. Avoid redundant API requests, especially after a rate limit. Verify the requested change on this PR. Mention visible failures or pending checks without extra reads. Look up a SHA or full report only on request or when needed to verify a condition.
+- Delete a source branch only on explicit request after confirming the merged PR and its head. Verify deletion for that branch.`;
+
 /**
  * Find the first adapter matching the given URL.
  */
@@ -17974,7 +17993,14 @@ export function getActiveAdapter(url) {
   if (!url) return null;
   for (const a of ADAPTERS) {
     try {
-      if (a.matches(url)) return a;
+      if (!a.matches(url)) continue;
+      if (a.name === 'github' && /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+\/?(?:[?#]|$)/.test(url)) {
+        return { ...a, guidanceVariant: 'pull', notes: GITHUB_PULL_NOTES };
+      }
+      if (a.name === 'github' && /^https:\/\/github\.com\/[^/]+\/[^/]+\/pulls\/?(?:[?#]|$)/.test(url)) {
+        return { ...a, guidanceVariant: 'pulls', notes: GITHUB_LIST_NOTES };
+      }
+      return a;
     } catch (e) { /* malformed URL or broken matcher — skip */ }
   }
   return null;

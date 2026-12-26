@@ -33,7 +33,6 @@ jobs:
             test
             docs
             LICENSES
-            firefox-companion
           sparse-checkout-cone-mode: true
       - uses: actions/setup-node@v4
         with:

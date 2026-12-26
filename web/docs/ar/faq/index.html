@@ -7,6 +7,7 @@
   <meta name="description" content="إجابات سريعة حول الإعداد والنماذج والفوترة والأمان وكيفية عمل WebBrain في متصفحك.">
   <link rel="canonical" href="https://webbrain.one/docs/ar/faq/">
   <link rel="alternate" hreflang="en" href="https://webbrain.one/docs/faq/">
+  <link rel="alternate" hreflang="hi" href="https://webbrain.one/docs/hi/faq/">
   <link rel="alternate" hreflang="es" href="https://webbrain.one/docs/es/faq/">
   <link rel="alternate" hreflang="fr" href="https://webbrain.one/docs/fr/faq/">
   <link rel="alternate" hreflang="tr" href="https://webbrain.one/docs/tr/faq/">
@@ -21,13 +22,18 @@
   <link rel="alternate" hreflang="ms" href="https://webbrain.one/docs/ms/faq/">
   <link rel="alternate" hreflang="tl" href="https://webbrain.one/docs/tl/faq/">
   <link rel="alternate" hreflang="he" href="https://webbrain.one/docs/he/faq/">
-  <link rel="alternate" hreflang="hi" href="https://webbrain.one/docs/hi/faq/">
   <link rel="alternate" hreflang="pt" href="https://webbrain.one/docs/pt/faq/">
   <link rel="alternate" hreflang="vi" href="https://webbrain.one/docs/vi/faq/">
   <link rel="alternate" hreflang="bn" href="https://webbrain.one/docs/bn/faq/">
   <link rel="alternate" hreflang="fa" href="https://webbrain.one/docs/fa/faq/">
   <link rel="alternate" hreflang="nl" href="https://webbrain.one/docs/nl/faq/">
   <link rel="alternate" hreflang="de" href="https://webbrain.one/docs/de/faq/">
+  <link rel="alternate" hreflang="az" href="https://webbrain.one/docs/az/faq/">
+  <link rel="alternate" hreflang="el" href="https://webbrain.one/docs/el/faq/">
+  <link rel="alternate" hreflang="ku" href="https://webbrain.one/docs/ku/faq/">
+  <link rel="alternate" hreflang="bg" href="https://webbrain.one/docs/bg/faq/">
+  <link rel="alternate" hreflang="ro" href="https://webbrain.one/docs/ro/faq/">
+  <link rel="alternate" hreflang="ka" href="https://webbrain.one/docs/ka/faq/">
   <link rel="alternate" hreflang="x-default" href="https://webbrain.one/docs/faq/">
   <meta property="og:type" content="website">
   <meta property="og:title" content="الأسئلة الأكثر شيوعًا — WebBrain">
@@ -37,7 +43,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/favicon.png">
   <script>try{document.documentElement.dataset.theme=localStorage.getItem('webbrain-theme')||'dark'}catch(_){}</script>
-  <link rel="stylesheet" href="/docs/assets/docs.css?v=20261028">
+  <link rel="stylesheet" href="/docs/assets/docs.css?v=20261213">
   <!-- Site footer styles: start -->
   <style>
     .wb-footer {
@@ -69,6 +75,35 @@
     .wb-footer-copy { margin: 0; }
     .wb-footer-copy a { color: var(--wb-footer-text); font-weight: 650; text-decoration: none; }
     .wb-footer-links { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+    /* "Use cases" drop-up: a footer link that opens the list of use-case pages. */
+    .wb-footer-usecases { position: relative; }
+    .wb-footer-usecases > summary {
+      list-style: none; cursor: pointer; color: var(--wb-footer-dim); font-weight: 600;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .wb-footer-usecases > summary::-webkit-details-marker { display: none; }
+    .wb-footer-usecases > summary:hover { color: var(--wb-footer-text); }
+    .wb-footer-usecases-caret { font-size: 10px; opacity: 0.7; }
+    .wb-footer-usecases[open] .wb-footer-usecases-caret { transform: rotate(180deg); }
+    .wb-footer-usecases-list {
+      position: absolute; bottom: calc(100% + 8px); inset-inline-start: 0; z-index: 20;
+      display: grid; width: 324px; max-height: 60vh; overflow-y: auto;
+      padding: 6px; border: 1px solid var(--wb-footer-line); border-radius: 12px;
+      background: var(--wb-footer-bg, var(--bg-card, #111827)); box-shadow: 0 10px 30px rgba(0,0,0,0.28);
+    }
+    /* Pages that define neither --wb-footer-bg nor --bg-card (e.g. the light
+       Desktop chooser) still need a light drop-up behind light-mode text. */
+    :root[data-theme="light"] .wb-footer-usecases-list {
+      background: var(--wb-footer-bg, var(--bg-card, #ffffff));
+    }
+    .wb-footer .wb-footer-usecases-list a {
+      padding: 7px 10px; border-radius: 7px; color: var(--wb-footer-text); font-size: 13px;
+    }
+    .wb-footer-usecases-list a:hover { background: var(--wb-footer-line); }
+    @media (max-width: 640px) {
+      .wb-footer-usecases[open] { flex-basis: 100%; }
+      .wb-footer-usecases-list { position: static; margin-top: 8px; width: auto; }
+    }
     .wb-footer-social { display: flex; align-items: center; gap: 8px; }
     .wb-footer-links a { color: var(--wb-footer-dim); font-weight: 600; text-decoration: none; }
     .wb-footer a:hover { color: var(--wb-footer-text); text-decoration: none; }
@@ -159,7 +194,7 @@
       "name": "هل يمكنني استخدام WebBrain بدون اتصال بالإنترنت بالكامل؟",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "نعم. المزوّد الافتراضي لـ WebBrain هو llama.cpp، الذي يُشغّل نموذج ذكاء اصطناعي محلي على حاسوبك. لا تحتاج إلى مفاتيح API، ولا إلى الإنترنت لتشغيل الذكاء الاصطناعي، ولا تغادر بياناتك جهازك أبدًا. نزّل نموذج GGUF، شغّل llama-server، وسيكون لديك وكيل تصفّح ذكي خاص بالكامل. يمكنك أيضًا استخدام Ollama عبر نقطة نهايته المتوافقة مع OpenAI."
+        "text": "يستخدم WebBrain خدمة Compass المستضافة افتراضيًا. لتشغيل الذكاء الاصطناعي دون اتصال، اضبط نموذجًا محليًا باستخدام llama.cpp أو Ollama. لإبقاء المعالجة على جهازك، استخدم أيضًا نماذج محلية لأي ميزات رؤية أو اتخاذ قرار مفعّلة."
       }
     },
     {
@@ -175,7 +210,7 @@
       "name": "ما النماذج التي يدعمها WebBrain؟",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "يدعم WebBrain أربعة أنواع من المزوّدين: llama.cpp (أي نموذج GGUF محلي)، و OpenAI (GPT-4o و GPT-4 وغيرهما)، و Claude (Claude Opus و Sonnet و Haiku عبر API الأصلي)، و OpenRouter (الوصول إلى أكثر من 100 موديل من مزوّدين متنوعين). أي نقطة نهاية API متوافقة مع OpenAI تعمل، فيمكنك أيضًا استخدام خدمات مثل Together AI و Groq و Mistral، أو أي خادم محلي بواجهة متوافقة مع OpenAI."
+        "text": "يدعم WebBrain خدمة Compass والنماذج المحلية عبر llama.cpp أو Ollama ومزوّدي الخدمات السحابية مثل OpenAI وAnthropic وخدمات التوجيه مثل OpenRouter. يمكنك أيضًا ربط نقطة نهاية مخصّصة متوافقة مع OpenAI."
       }
     },
     {
@@ -255,7 +290,7 @@
       "name": "إنه يطرح عليّ أسئلة كثيرة جدًا. هل يمكنني تعطيل ذلك؟",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "مطالبات الموافقة هذه موجودة من أجل سلامتك. حتى على المواقع التي تثق بها، يمكن للجهات الخبيثة أن تقلّد تعليمات LLM أو تحقن محتوى يحاول جعل الوكيل ينفّذ نيابةً عنك أشياء لن توافق عليها. لذلك يطلب WebBrain موافقتك قبل الإجراءات ذات العواقب. إذا كنت لا تزال لا تريد المرور بهذه المطالبات، فاكتب /dangerously-skip-permissions في اللوحة الجانبية أو عطّلها: افتح الإضافة الجانبية، وانقر أيقونة العجلة في الرأس، وانتقل إلى تبويب الأذونات في settings.html، ثم أوقف خيار السؤال قبل الإجراءات ذات العواقب."
+        "text": "مطالبات الموافقة هذه موجودة من أجل سلامتك. حتى على المواقع التي تثق بها، يمكن للجهات الخبيثة أن تقلّد تعليمات LLM أو تحقن محتوى يحاول جعل الوكيل ينفّذ نيابةً عنك أشياء لن توافق عليها. لذلك يطلب WebBrain موافقتك قبل الإجراءات ذات العواقب. إذا كنت لا تزال لا تريد المرور بهذه المطالبات، فاكتب /dangerously-skip-permissions في اللوحة الجانبية أو عطّلها: افتح الإضافة الجانبية، وانقر أيقونة العجلة في الرأس، وانتقل إلى قسم الأذونات والخصوصية في settings.html، ثم أوقف خيار السؤال قبل الإجراءات ذات العواقب."
       }
     },
     {
@@ -279,7 +314,7 @@
       "name": "هل يمكنني استخدامه في LM Studio أيضًا؟",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "نعم. أدوات الشبكة للقراءة فقط في WebBrain — fetch_url و research_url — تأتي أيضًا كإضافة مستقلة لـ LM Studio على webbrain/web-tools. ثبّتها بـ lms clone webbrain/web-tools وفعّلها في أي محادثة LM Studio — أي نموذج يدعم استدعاء الأدوات يستطيع حينئذ استدعاء هاتين الأداتين دون تثبيت امتداد المتصفح. Node خالص، بلا متصفح headless. المصدر: lmstudio-plugin/."
+        "text": "نعم. أدوات الشبكة للقراءة فقط في WebBrain — fetch_url و research_url — تأتي أيضًا كإضافة مستقلة لـ LM Studio على webbrain/web-tools. ثبّتها بـ lms clone webbrain/web-tools وفعّلها في أي محادثة LM Studio — أي نموذج يدعم استدعاء الأدوات يستطيع حينئذ استدعاء هاتين الأداتين دون تثبيت امتداد المتصفح. Node خالص، بلا متصفح headless. المصدر: integrations/lmstudio-plugin/."
       }
     },
     {
@@ -303,7 +338,7 @@
       "name": "كيف يعمل تعبئة الملف الشخصي تلقائيًا، وهل هي آمنة؟",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "تعبئة الملف الشخصي تلقائيًا ميزة اختيارية في الإعدادات ← الذاكرة. تُدخل نبذة قصيرة — الاسم، البريد المهني، الشركة، وكلمة مرور للاستعمال لمرّة واحدة للتسجيلات منخفضة المخاطر — وتفعّلها. عند التفعيل، يُلحق WebBrain هذا النص بـ prompt النظام للوكيل ليملأ نماذج التسجيل دون السؤال في كل مرة. يُخزَّن النص بصيغة نصية واضحة في التخزين المحلي للمتصفح. لا يُرسَل إلى مشروع WebBrain، لكنه يُرسَل إلى مزوّد LLM الذي ضبطته على كل دور كجزء من prompt النظام. مُعطّل افتراضيًا. لا تضع كلمات مرور حسابات مهمة هنا (Google، Apple، iCloud، البنوك، SSO العمل، البريد الرئيسي). هذه الحسابات يجب أن تستخدم 2FA، ولا يجدر تسليمها لوكيل أصلًا. الاستخدام المقصود كلمة مرور للاستعمال لمرة واحدة تعيد استخدامها لتسجيلات النشرات البريدية والتجارب المجانية."
+        "text": "تساعد بيانات الملف الشخصي الاختيارية مثل الاسم أو بريد العمل في ملء النماذج. هذه الميزة معطلة افتراضيًا. عند تفعيلها، يُخزَّن نص الملف الشخصي دون تشفير في متصفحك ويُضمَّن كسياق في طلبات مزود النموذج الذي تختاره، بما في ذلك WebBrain Compass المستضاف عند اختياره. لا تُدخل كلمات مرور حقيقية أو معاد استخدامها أو أسرارًا أخرى. تُشفّر المزامنة السحابية الاختيارية الملف الشخصي قبل رفعه، وهي منفصلة عن طلبات النموذج."
       }
     },
     {
@@ -311,7 +346,7 @@
       "name": "هل يضمن إعداد تعتيم لقطات الشاشة عدم وصول بياناتي الخاصة أبدًا إلى نموذج رؤية سحابي؟",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "لا — فهو يقلّل من التعرّض ولا يُعدّ ضمانًا. عند تفعيله (الإعدادات ← متقدم ← تعتيم لقطات الشاشة، معطّل افتراضيًا)، يقوم WebBrain بتغبيش حقول النماذج والنص الذي يبدو كعنوان بريد إلكتروني أو رقم هاتف في كل لقطة شاشة قبل إرسالها إلى نموذج رؤية. يعمل الكشف بالكامل على جهازك باستخدام استدلالات DOM؛ ولا يُنقل أي شيء إضافي. هذا تعتيم بأفضل جهد ومن نوع fail-open. إذا تعذّر على كاشف التعتيم العمل على صفحة ما — مثلًا مباشرة بعد التنقل، أو في عارضات PDF، أو على صفحات المتصفح المقيّدة — فستُرسل لقطة الشاشة كما هي دون تعتيم بدلًا من إلغاء مهمتك. المحتوى الذي لا تستطيع استدلالات DOM رؤيته (نص مرسوم على عنصر canvas، بيانات شخصية داخل الصور، عناصر واجهة غير معتادة) قد يفلت أيضًا. كما أن الإعداد يغطي لقطات الشاشة فقط: نص الصفحة المُرسل إلى النموذج لا يُعتَّم به. للحصول على خصوصية كاملة في الرؤية، استخدم نموذجًا محليًا. مع مزوّد دون اتصال مثل llama.cpp أو Ollama، لا تغادر لقطات الشاشة ونص الصفحة جهازك أبدًا، وبالتالي لا يوجد شيء لتعتيمه أصلًا — وهذا هو الإعداد الوحيد الذي تُضمن فيه الخصوصية. راجع \"هل يمكنني استخدام WebBrain بدون اتصال بالإنترنت بالكامل؟\" أعلاه. ليس لديك جهاز قادر على تشغيل نموذج محلي يدعم الرؤية؟ حلّ وسط جيد هو استخدام نموذج محلي صغير للتخطيط واستدعاء الأدوات (خفيف بما يكفي لمعالج/بطاقة رسومات متواضعة) مع مزوّد سحابي لاستدعاءات الرؤية الفرعية، مع تفعيل تعتيم لقطات الشاشة. يبقى حديثك ونص الصفحة على جهازك، وكل لقطة شاشة تُرسَل إلى الرؤية السحابية تكون قد غُبِّشت فيها حقول النماذج والبريد/الهاتف المكتشَف مسبقًا — تعرّض أقل في السحابة دون الحاجة إلى عتاد لنموذج رؤية محلي كامل. اضبط هذا التقسيم ضمن المزوّدون ← الرؤية (راجع \"كيف يُبقي WebBrain فواتير LLM السحابية تحت السيطرة؟\" أعلاه)."
+        "text": "لا — فهو يقلّل من التعرّض ولا يُعدّ ضمانًا. عند تفعيله (الإعدادات ← الأذونات والخصوصية ← إخفاء المحتوى الحساس في لقطات الشاشة، معطّل افتراضيًا)، يقوم WebBrain بتغبيش حقول النماذج والنص الذي يبدو كعنوان بريد إلكتروني أو رقم هاتف في كل لقطة شاشة قبل إرسالها إلى نموذج رؤية. يعمل الكشف بالكامل على جهازك باستخدام استدلالات DOM؛ ولا يُنقل أي شيء إضافي. هذا تعتيم بأفضل جهد ومن نوع fail-open. إذا تعذّر على كاشف التعتيم العمل على صفحة ما — مثلًا مباشرة بعد التنقل، أو في عارضات PDF، أو على صفحات المتصفح المقيّدة — فستُرسل لقطة الشاشة كما هي دون تعتيم بدلًا من إلغاء مهمتك. المحتوى الذي لا تستطيع استدلالات DOM رؤيته (نص مرسوم على عنصر canvas، بيانات شخصية داخل الصور، عناصر واجهة غير معتادة) قد يفلت أيضًا. كما أن الإعداد يغطي لقطات الشاشة فقط: نص الصفحة المُرسل إلى النموذج لا يُعتَّم به. للحصول على خصوصية كاملة في الرؤية، استخدم نموذجًا محليًا. مع مزوّد دون اتصال مثل llama.cpp أو Ollama، لا تغادر لقطات الشاشة ونص الصفحة جهازك أبدًا، وبالتالي لا يوجد شيء لتعتيمه أصلًا — وهذا هو الإعداد الوحيد الذي تُضمن فيه الخصوصية. راجع \"هل يمكنني استخدام WebBrain بدون اتصال بالإنترنت بالكامل؟\" أعلاه. ليس لديك جهاز قادر على تشغيل نموذج محلي يدعم الرؤية؟ حلّ وسط جيد هو استخدام نموذج محلي صغير للتخطيط واستدعاء الأدوات (خفيف بما يكفي لمعالج/بطاقة رسومات متواضعة) مع مزوّد سحابي لاستدعاءات الرؤية الفرعية، مع تفعيل تعتيم لقطات الشاشة. يبقى حديثك ونص الصفحة على جهازك، وكل لقطة شاشة تُرسَل إلى الرؤية السحابية تكون قد غُبِّشت فيها حقول النماذج والبريد/الهاتف المكتشَف مسبقًا — تعرّض أقل في السحابة دون الحاجة إلى عتاد لنموذج رؤية محلي كامل. اضبط هذا التقسيم ضمن الإعدادات ← النماذج ← الرؤية (راجع \"كيف يُبقي WebBrain فواتير LLM السحابية تحت السيطرة؟\" أعلاه)."
       }
     },
     {
@@ -351,7 +386,7 @@
       "name": "كيف يُبقي WebBrain فواتير LLM السحابية تحت السيطرة؟",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "ثلاث طبقات مستقلة: لقطات شاشة موفّرة للرموز. قبل أن تغادر أي صورة جهازك، يُعيد WebBrain تحجيمها (الجانب الأقصر محدّد مع الحفاظ على نسبة الأبعاد) ويضغطها بصيغة JPEG تكراريًا حتى تتسع لميزانية رموز الصور لكل دور. لقطة شاشة 2000×1200 كانت ستكلّفك نحو 1500 رمز إدخال على GPT-4o يتمّ ضغطها إلى ~300–500 رمز دون خسارة عملية لمهمات قراءة الصفحات. مُنفّذ في _fitImageDimensions مع اختبارات وحدة لحسابات الميزانية. تقصّ ذكي للسياق. تاريخ المحادثة، مخرجات الأدوات، وعمليات تفريغ DOM المضمّنة، كلّها مقيّدة لكل دور وتُقصّ من الأقدم أولًا عندما تقترب نافذة سياق الموديل النشط من الامتلاء. لن ترى تشغيلًا يتضخّم بصمت من 10 آلاف رمز إلى 100 ألف لمجرد أن read_page أعاد مقالًا بطول رواية. نموذج رؤية مخصّص. اقرن نموذجًا نصيًا رخيصًا (مثل GPT-4o-mini) للتخطيط واستدعاء الأدوات بنموذج منفصل يدعم الرؤية (مثل GPT-4o) فقط للقطات الشاشة، فلا تدفع أسعار النماذج المتعدّدة الوسائط في كل دور. إعداده ضمن المزوّدون ← الرؤية. النتيجة: الجلسات الطويلة مع مزوّدي السحابة تبقى قابلة للتنبؤ. للسيطرة الكاملة، استخدم llama.cpp محليًا — تكلفة الرموز صفر."
+        "text": "ثلاث طبقات مستقلة: لقطات شاشة موفّرة للرموز. قبل أن تغادر أي صورة جهازك، يُعيد WebBrain تحجيمها (الجانب الأقصر محدّد مع الحفاظ على نسبة الأبعاد) ويضغطها بصيغة JPEG تكراريًا حتى تتسع لميزانية رموز الصور لكل دور. لقطة شاشة 2000×1200 كانت ستكلّفك نحو 1500 رمز إدخال على GPT-4o يتمّ ضغطها إلى ~300–500 رمز دون خسارة عملية لمهمات قراءة الصفحات. مُنفّذ في _fitImageDimensions مع اختبارات وحدة لحسابات الميزانية. تقصّ ذكي للسياق. تاريخ المحادثة، مخرجات الأدوات، وعمليات تفريغ DOM المضمّنة، كلّها مقيّدة لكل دور وتُقصّ من الأقدم أولًا عندما تقترب نافذة سياق الموديل النشط من الامتلاء. لن ترى تشغيلًا يتضخّم بصمت من 10 آلاف رمز إلى 100 ألف لمجرد أن read_page أعاد مقالًا بطول رواية. نموذج رؤية مخصّص. اقرن نموذجًا نصيًا رخيصًا (مثل GPT-4o-mini) للتخطيط واستدعاء الأدوات بنموذج منفصل يدعم الرؤية (مثل GPT-4o) فقط للقطات الشاشة، فلا تدفع أسعار النماذج المتعدّدة الوسائط في كل دور. إعداده ضمن الإعدادات ← النماذج ← الرؤية. النتيجة: الجلسات الطويلة مع مزوّدي السحابة تبقى قابلة للتنبؤ. للسيطرة الكاملة، استخدم llama.cpp محليًا — تكلفة الرموز صفر."
       }
     },
     {
@@ -367,6 +402,41 @@
   </script>
   <style>
     [hidden] { display: none !important; }
+    /* Theme toggle button: sun/moon swap — on toggle the outgoing glyph
+       sinks down and fades out while the incoming one rises into place. */
+    [data-theme-toggle] { position: relative; overflow: hidden; }
+    [data-theme-toggle] .icon-sun,
+    [data-theme-toggle] .icon-moon {
+      position: absolute; top: 50%; left: 50%; line-height: 1;
+      transition: transform 0.35s ease, opacity 0.35s ease;
+    }
+    [data-theme-toggle] .icon-sun { transform: translate(-50%, -50%); opacity: 1; }
+    [data-theme-toggle] .icon-moon { transform: translate(-50%, calc(-50% + 18px)); opacity: 0; }
+    :root[data-theme="light"] [data-theme-toggle] .icon-sun { transform: translate(-50%, calc(-50% + 18px)); opacity: 0; }
+    :root[data-theme="light"] [data-theme-toggle] .icon-moon { transform: translate(-50%, -50%); opacity: 1; }
+    /* Real rise and set, always left to right: the incoming glyph rises from
+       bottom-left, over the top, into the center while the outgoing one
+       leaves center, over the top, and sets at bottom-right. */
+    [data-theme-toggle] .icon-rise-in { animation: icon-rise-in 0.45s ease forwards; }
+    [data-theme-toggle] .icon-set-out { animation: icon-set-out 0.45s ease forwards; }
+    @keyframes icon-rise-in {
+      0% { transform: translate(calc(-50% - 11px), calc(-50% + 12px)); opacity: 0; }
+      45% { opacity: 1; }
+      55% { transform: translate(calc(-50% - 4px), calc(-50% - 9px)); }
+      100% { transform: translate(-50%, -50%); opacity: 1; }
+    }
+    @keyframes icon-set-out {
+      0% { transform: translate(-50%, -50%); opacity: 1; }
+      45% { opacity: 1; }
+      55% { transform: translate(calc(-50% + 4px), calc(-50% - 9px)); }
+      100% { transform: translate(calc(-50% + 11px), calc(-50% + 12px)); opacity: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      [data-theme-toggle] .icon-sun, [data-theme-toggle] .icon-moon { transition: none; }
+      [data-theme-toggle] .icon-rise-in, [data-theme-toggle] .icon-set-out { animation: none; }
+      [data-theme-toggle] .icon-moon,
+      :root[data-theme="light"] [data-theme-toggle] .icon-sun { transform: translate(-50%, -50%); }
+    }
     .visually-hidden {
       position: absolute !important;
       width: 1px;
@@ -378,7 +448,7 @@
       white-space: nowrap;
       border: 0;
     }
-    .faq-shell { grid-template-columns: 238px minmax(0, 820px); justify-content: center; }
+    .faq-shell { grid-template-columns: 224px minmax(0, 820px); justify-content: center; }
     .faq-language {
       position: relative;
       display: inline-flex;
@@ -407,39 +477,72 @@
       color: var(--faint);
       pointer-events: none;
     }
+    /* WebBrain-vs-frameworks comparison table inside the FAQ answer. */
+    .faq-compare { margin-top: 18px; }
+    .faq-compare-heading { margin: 0 0 12px; font-size: 1rem; font-weight: 700; color: var(--ink); }
+    .compare-table-wrap { overflow-x: auto; }
+    .compare-table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      overflow: hidden;
+      font-size: 13px;
+    }
+    .compare-table th,
+    .compare-table td {
+      padding: 10px 12px;
+      text-align: start;
+      border-bottom: 1px solid var(--line);
+      vertical-align: top;
+      color: var(--muted);
+    }
+    .compare-table thead th {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--faint);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      background: color-mix(in srgb, var(--panel) 70%, var(--line));
+    }
+    .compare-table thead th.highlight { color: var(--accent); }
+    .compare-table td.highlight { color: var(--ink); font-weight: 600; }
+    .compare-table tbody tr:last-child th,
+    .compare-table tbody tr:last-child td { border-bottom: 0; }
     .sidebar-link-note {
       float: inline-end;
       color: var(--faint);
       font-family: "SFMono-Regular", Consolas, monospace;
       font-size: 10px;
     }
-    .faq-hero { padding-bottom: 30px; }
+    .faq-hero { padding-bottom: 22px; }
     .faq-search {
       position: relative;
       display: block;
       max-width: 640px;
-      margin-top: 26px;
+      margin-top: 18px;
     }
     .faq-search svg {
       position: absolute;
-      inset-inline-start: 18px;
-      top: 17px;
-      width: 19px;
-      height: 19px;
+      inset-inline-start: 14px;
+      top: 13px;
+      width: 16px;
+      height: 16px;
       color: var(--signal);
       pointer-events: none;
     }
     .faq-search input {
       width: 100%;
-      height: 54px;
-      padding: 0 46px;
+      height: 44px;
+      padding: 0 42px;
       border: 1px solid var(--line-strong);
-      border-radius: 14px;
+      border-radius: 10px;
       background: linear-gradient(145deg, var(--panel), var(--panel-2));
-      box-shadow: 0 14px 44px rgba(0, 0, 0, 0.16);
+      box-shadow: 0 10px 32px rgba(0, 0, 0, 0.14);
       color: var(--ink);
       font: inherit;
-      font-size: 15px;
+      font-size: 14px;
       outline: none;
     }
     .faq-search input:focus {
@@ -449,29 +552,29 @@
     .faq-search input::placeholder { color: var(--faint); }
     .faq-search kbd {
       position: absolute;
-      inset-inline-end: 14px;
-      top: 15px;
+      inset-inline-end: 10px;
+      top: 12px;
       color: var(--faint);
       pointer-events: none;
     }
     .faq-empty {
-      margin: 34px 0;
-      padding: 18px 20px;
+      margin: 24px 0;
+      padding: 14px 16px;
       border: 1px dashed var(--line-strong);
       border-radius: var(--radius-sm);
       color: var(--muted);
       text-align: center;
     }
-    .faq-topic { padding: 38px 0 2px; scroll-margin-top: calc(var(--header-h) + 22px); }
+    .faq-topic { padding: 26px 0 2px; scroll-margin-top: calc(var(--header-h) + 16px); }
     .faq-topic + .faq-topic { border-top: 1px solid var(--line); }
     .faq-topic-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 18px;
-      margin-bottom: 14px;
+      gap: 14px;
+      margin-bottom: 10px;
     }
-    .faq-topic-header h2 { margin: 0; font-size: 25px; }
+    .faq-topic-header h2 { margin: 0; font-size: 21px; }
     .faq-topic-header > span {
       min-width: 30px;
       padding: 3px 9px;
@@ -491,9 +594,9 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 22px;
-      min-height: 66px;
-      padding: 15px 4px;
+      gap: 16px;
+      min-height: 52px;
+      padding: 11px 4px;
       color: var(--ink);
       font-weight: 720;
       line-height: 1.4;
@@ -525,18 +628,18 @@
     .faq-question[open] .faq-question-mark { border-color: var(--signal); background: var(--signal-soft); }
     .faq-question[open] .faq-question-mark::after { transform: rotate(0); }
     .faq-answer {
-      padding: 0 44px 20px 4px;
+      padding: 0 36px 14px 4px;
       color: var(--muted);
-      font-size: 15px;
+      font-size: 14px;
     }
-    [dir="rtl"] .faq-answer { padding: 0 4px 20px 44px; }
-    .faq-answer p { margin: 0 0 14px; color: var(--muted); }
+    [dir="rtl"] .faq-answer { padding: 0 4px 14px 36px; }
+    .faq-answer p { margin: 0 0 10px; color: var(--muted); }
     .faq-answer p:last-child { margin-bottom: 0; }
     .faq-answer strong { color: var(--ink); }
     .faq-answer ul, .faq-answer ol { padding-inline-start: 22px; }
     .faq-answer a { overflow-wrap: anywhere; }
     @media (max-width: 1080px) {
-      .faq-shell { grid-template-columns: 220px minmax(0, 1fr); }
+      .faq-shell { grid-template-columns: 210px minmax(0, 1fr); }
     }
     @media (max-width: 780px) {
       .faq-shell { display: block; }
@@ -549,7 +652,7 @@
       .faq-search kbd { display: none; }
       .faq-search input { padding-inline-end: 18px; }
       .faq-topic-header h2 { font-size: 22px; }
-      .faq-question summary { min-height: 62px; font-size: 15px; }
+      .faq-question summary { min-height: 52px; font-size: 14px; }
     }
   </style>
 </head>
@@ -559,16 +662,16 @@
     <div class="header-inner">
       <a class="brand" href="https://webbrain.one/ar/"><img src="/logo-github.png" alt=""><span>WebBrain</span><span class="brand-docs">الأسئلة الشائعة</span></a>
       <nav class="top-nav" aria-label="المستندات">
-        <a href="/docs/">المستندات</a>
+        <a href="/docs/ar/">المستندات</a>
         <a href="/blog/">المدونة</a>
         <a href="https://github.com/webbrain-one/webbrain">GitHub</a>
       </nav>
       <div class="header-tools">
         <label class="faq-language">
           <span class="visually-hidden">اختر اللغة</span>
-          <select data-faq-language aria-label="اختر اللغة"><option value="en">English</option><option value="es">Español</option><option value="fr">Français</option><option value="tr">Türkçe</option><option value="zh">中文</option><option value="ru">Русский</option><option value="uk">Українська</option><option value="ar" selected>العربية</option><option value="ja">日本語</option><option value="ko">한국어</option><option value="id">Bahasa Indonesia</option><option value="th">ไทย</option><option value="ms">Bahasa Melayu</option><option value="tl">Filipino</option><option value="he">עברית</option><option value="hi">हिन्दी</option><option value="pt">Português</option><option value="vi">Tiếng Việt</option><option value="bn">বাংলা</option><option value="fa">فارسی</option><option value="nl">Nederlands</option><option value="de">Deutsch</option></select>
+          <select data-faq-language aria-label="اختر اللغة"><option value="en">English</option><option value="hi">हिन्दी</option><option value="es">Español</option><option value="fr">Français</option><option value="tr">Türkçe</option><option value="zh">中文</option><option value="ru">Русский</option><option value="uk">Українська</option><option value="ar" selected>العربية</option><option value="ja">日本語</option><option value="ko">한국어</option><option value="id">Bahasa Indonesia</option><option value="th">ไทย</option><option value="ms">Bahasa Melayu</option><option value="tl">Filipino</option><option value="he">עברית</option><option value="pt">Português</option><option value="vi">Tiếng Việt</option><option value="bn">বাংলা</option><option value="fa">فارسی</option><option value="nl">Nederlands</option><option value="de">Deutsch</option><option value="az">Azərbaycanca</option><option value="el">Ελληνικά</option><option value="ku">Kurdî</option><option value="bg">Български</option><option value="ro">Română</option><option value="ka">ქართული</option></select>
         </label>
-        <button class="icon-button" type="button" data-theme-toggle aria-label="تبديل المظهر الفاتح / الداكن">☀</button>
+        <button class="icon-button" type="button" data-theme-toggle aria-label="تبديل المظهر الفاتح / الداكن"><span class="icon-sun" aria-hidden="true">☀</span><span class="icon-moon" aria-hidden="true">☾</span></button>
         <button class="sidebar-toggle" type="button" data-sidebar-toggle aria-expanded="false" aria-label="الموضوعات">☰</button>
       </div>
     </div>
@@ -583,14 +686,14 @@
       <div class="sidebar-group">
         <div class="sidebar-label">المستندات</div>
         <nav>
-          <a href="/docs/">المستندات <span class="sidebar-link-note">EN</span></a>
+          <a href="/docs/ar/">المستندات <span class="sidebar-link-note">العربية</span></a>
           <a href="https://discord.gg/cgC325ssfw">WebBrain على Discord</a>
         </nav>
       </div>
     </aside>
 
     <main class="doc-main" id="main">
-      <div class="breadcrumb"><a href="/docs/">المستندات</a> / الأسئلة الشائعة</div>
+      <div class="breadcrumb"><a href="/docs/ar/">المستندات</a> / الأسئلة الشائعة</div>
       <section class="doc-hero faq-hero">
         <div class="eyebrow">الأسئلة الشائعة</div>
         <h1>الأسئلة الأكثر شيوعًا</h1>
@@ -615,7 +718,32 @@
       </details>
       <details class="faq-question" id="vs-frameworks" data-faq-item>
         <summary><span>كيف يقارن WebBrain بـ OpenClaw و Browser-Use وغيرهما من إطارات وكلاء الذكاء الاصطناعي؟</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
-        <div class="faq-answer"><p>هما فئتان مختلفتان من الأدوات. WebBrain امتداد متصفح — تثبّته في Chrome أو Firefox وتتحدّث إليه في لوحة جانبية، دون أي برمجة. أمّا أُطر مثل OpenClaw و Browser-Use فهي SDKs للمطوّرين لبناء خطوط أتمتة متصفح بلغة Python، وعادةً عبر متصفحات headless و CDP. ببساطة: WebBrain للتصفّح اليومي مع مساعد ذكاء اصطناعي؛ وأُطر الوكلاء لبناء بوتات تجريف وأتمتة اختبارات. يمكنك استخدامهما معًا — يكملان بعضهما.</p></div>
+        <div class="faq-answer"><p>هما فئتان مختلفتان من الأدوات. WebBrain امتداد متصفح — تثبّته في Chrome أو Firefox وتتحدّث إليه في لوحة جانبية، دون أي برمجة. أمّا أُطر مثل OpenClaw و Browser-Use فهي SDKs للمطوّرين لبناء خطوط أتمتة متصفح بلغة Python، وعادةً عبر متصفحات headless و CDP. ببساطة: WebBrain للتصفّح اليومي مع مساعد ذكاء اصطناعي؛ وأُطر الوكلاء لبناء بوتات تجريف وأتمتة اختبارات. يمكنك استخدامهما معًا — يكملان بعضهما.</p>
+        <div class="faq-compare">
+          <h4 class="faq-compare-heading">مقابل إطارات وكلاء الذكاء الاصطناعي <span style="font-weight:400; font-size:13px;">(فئة مختلفة)</span></h4>
+          <div class="compare-table-wrap">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th>الجانب</th>
+                  <th class="highlight">WebBrain</th>
+                  <th>OpenClaw / Browser-Use / إلخ</th>
+                </tr>
+              </thead>
+              <tbody>
+            <tr><td>ما هو؟</td><td class="highlight">امتداد متصفح (أداة للمستخدم النهائي)</td><td>إطار وكلاء / SDK (أداة للمطوّرين)</td></tr>
+            <tr><td>المستخدم المستهدف</td><td class="highlight">أي شخص — دون الحاجة إلى برمجة</td><td>المطوّرون الذين يبنون أتمتة</td></tr>
+            <tr><td>التثبيت</td><td class="highlight">تثبيت بنقرة واحدة في المتصفح</td><td>يحتاج إعدادًا لـ Python/Docker</td></tr>
+            <tr><td>الواجهة</td><td class="highlight">محادثة مدمجة في لوحة جانبية</td><td>بلا واجهة — كود أو API فقط</td></tr>
+            <tr><td>التحكّم في المتصفح</td><td>Content script (خفيف)</td><td>CDP / Playwright (تحكّم كامل)</td></tr>
+            <tr><td>سير عمل متعدّد علامات التبويب</td><td>محادثة لكل علامة تبويب</td><td>تنسيق برمجي لعدّة علامات تبويب</td></tr>
+            <tr><td>وضع headless</td><td>لا — يعمل داخل متصفحك</td><td>نعم — أتمتة headless</td></tr>
+            <tr><td>قابلية التوسعة</td><td>إضافة مزوّدي LLM مخصّصين</td><td>SDK كامل بـ Python وأدوات مخصّصة</td></tr>
+            <tr><td>الأنسب لـ</td><td class="highlight">مساعد ذكاء اصطناعي للتصفّح اليومي</td><td>خطوط أتمتة للتجريف / الاختبار</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div></div>
       </details>
       <details class="faq-question" id="workflow-editor" data-faq-item>
         <summary><span>هل يمكنني تعديل سير عمل WebBrain؟</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
@@ -661,7 +789,7 @@
       </details>
       <details class="faq-question" id="token-conscious" data-faq-item>
         <summary><span>كيف يُبقي WebBrain فواتير LLM السحابية تحت السيطرة؟</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
-        <div class="faq-answer"><p>ثلاث طبقات مستقلة:</p><p><strong>لقطات شاشة موفّرة للرموز.</strong> قبل أن تغادر أي صورة جهازك، يُعيد WebBrain تحجيمها (الجانب الأقصر محدّد مع الحفاظ على نسبة الأبعاد) ويضغطها بصيغة JPEG تكراريًا حتى تتسع لميزانية رموز الصور لكل دور. لقطة شاشة 2000×1200 كانت ستكلّفك نحو 1500 رمز إدخال على GPT-4o يتمّ ضغطها إلى ~300–500 رمز دون خسارة عملية لمهمات قراءة الصفحات. مُنفّذ في <code>_fitImageDimensions</code> مع اختبارات وحدة لحسابات الميزانية.</p><p><strong>تقصّ ذكي للسياق.</strong> تاريخ المحادثة، مخرجات الأدوات، وعمليات تفريغ DOM المضمّنة، كلّها مقيّدة لكل دور وتُقصّ من الأقدم أولًا عندما تقترب نافذة سياق الموديل النشط من الامتلاء. لن ترى تشغيلًا يتضخّم بصمت من 10 آلاف رمز إلى 100 ألف لمجرد أن <code>read_page</code> أعاد مقالًا بطول رواية.</p><p><strong>نموذج رؤية مخصّص.</strong> اقرن نموذجًا نصيًا رخيصًا (مثل GPT-4o-mini) للتخطيط واستدعاء الأدوات بنموذج منفصل يدعم الرؤية (مثل GPT-4o) فقط للقطات الشاشة، فلا تدفع أسعار النماذج المتعدّدة الوسائط في كل دور. إعداده ضمن <strong>المزوّدون ← الرؤية</strong>.</p><p>النتيجة: الجلسات الطويلة مع مزوّدي السحابة تبقى قابلة للتنبؤ. للسيطرة الكاملة، استخدم llama.cpp محليًا — تكلفة الرموز صفر.</p></div>
+        <div class="faq-answer"><p>ثلاث طبقات مستقلة:</p><p><strong>لقطات شاشة موفّرة للرموز.</strong> قبل أن تغادر أي صورة جهازك، يُعيد WebBrain تحجيمها (الجانب الأقصر محدّد مع الحفاظ على نسبة الأبعاد) ويضغطها بصيغة JPEG تكراريًا حتى تتسع لميزانية رموز الصور لكل دور. لقطة شاشة 2000×1200 كانت ستكلّفك نحو 1500 رمز إدخال على GPT-4o يتمّ ضغطها إلى ~300–500 رمز دون خسارة عملية لمهمات قراءة الصفحات. مُنفّذ في <code>_fitImageDimensions</code> مع اختبارات وحدة لحسابات الميزانية.</p><p><strong>تقصّ ذكي للسياق.</strong> تاريخ المحادثة، مخرجات الأدوات، وعمليات تفريغ DOM المضمّنة، كلّها مقيّدة لكل دور وتُقصّ من الأقدم أولًا عندما تقترب نافذة سياق الموديل النشط من الامتلاء. لن ترى تشغيلًا يتضخّم بصمت من 10 آلاف رمز إلى 100 ألف لمجرد أن <code>read_page</code> أعاد مقالًا بطول رواية.</p><p><strong>نموذج رؤية مخصّص.</strong> اقرن نموذجًا نصيًا رخيصًا (مثل GPT-4o-mini) للتخطيط واستدعاء الأدوات بنموذج منفصل يدعم الرؤية (مثل GPT-4o) فقط للقطات الشاشة، فلا تدفع أسعار النماذج المتعدّدة الوسائط في كل دور. إعداده ضمن <strong>الإعدادات ← النماذج ← الرؤية</strong>.</p><p>النتيجة: الجلسات الطويلة مع مزوّدي السحابة تبقى قابلة للتنبؤ. للسيطرة الكاملة، استخدم llama.cpp محليًا — تكلفة الرموز صفر.</p></div>
       </details>
     </section>
     <section class="faq-topic" id="topic-models" data-faq-topic>
@@ -671,7 +799,7 @@
       </header>
       <details class="faq-question" id="offline" data-faq-item>
         <summary><span>هل يمكنني استخدام WebBrain بدون اتصال بالإنترنت بالكامل؟</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
-        <div class="faq-answer"><p>نعم. المزوّد الافتراضي لـ WebBrain هو llama.cpp، الذي يُشغّل نموذج ذكاء اصطناعي محلي على حاسوبك. لا تحتاج إلى مفاتيح API، ولا إلى الإنترنت لتشغيل الذكاء الاصطناعي، ولا تغادر بياناتك جهازك أبدًا. نزّل نموذج GGUF، شغّل llama-server، وسيكون لديك وكيل تصفّح ذكي خاص بالكامل. يمكنك أيضًا استخدام Ollama عبر نقطة نهايته المتوافقة مع OpenAI.</p></div>
+        <div class="faq-answer"><p>يستخدم WebBrain خدمة Compass المستضافة افتراضيًا. لتشغيل الذكاء الاصطناعي دون اتصال، اضبط نموذجًا محليًا باستخدام llama.cpp أو Ollama. لإبقاء المعالجة على جهازك، استخدم أيضًا نماذج محلية لأي ميزات رؤية أو اتخاذ قرار مفعّلة.</p></div>
       </details>
       <details class="faq-question" id="emergency-box" data-faq-item>
         <summary><span>ما هو صندوق الطوارئ، وكيف يعمل RAG دون اتصال بالإنترنت؟</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
@@ -679,7 +807,7 @@
       </details>
       <details class="faq-question" id="models-supported" data-faq-item>
         <summary><span>ما النماذج التي يدعمها WebBrain؟</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
-        <div class="faq-answer"><p>يدعم WebBrain أربعة أنواع من المزوّدين: llama.cpp (أي نموذج GGUF محلي)، و OpenAI (GPT-4o و GPT-4 وغيرهما)، و Claude (Claude Opus و Sonnet و Haiku عبر API الأصلي)، و OpenRouter (الوصول إلى أكثر من 100 موديل من مزوّدين متنوعين). أي نقطة نهاية API متوافقة مع OpenAI تعمل، فيمكنك أيضًا استخدام خدمات مثل Together AI و Groq و Mistral، أو أي خادم محلي بواجهة متوافقة مع OpenAI.</p></div>
+        <div class="faq-answer"><p>يدعم WebBrain خدمة Compass والنماذج المحلية عبر llama.cpp أو Ollama ومزوّدي الخدمات السحابية مثل OpenAI وAnthropic وخدمات التوجيه مثل OpenRouter. يمكنك أيضًا ربط نقطة نهاية مخصّصة متوافقة مع OpenAI.</p></div>
       </details>
       <details class="faq-question" id="recommended-model" data-faq-item>
         <summary><span>ما النموذج الأكثر توصيةً؟</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
@@ -699,7 +827,7 @@
       </details>
       <details class="faq-question" id="lm-studio" data-faq-item>
         <summary><span>هل يمكنني استخدامه في LM Studio أيضًا؟</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
-        <div class="faq-answer"><p>نعم. أدوات الشبكة للقراءة فقط في WebBrain — <code>fetch_url</code> و <code>research_url</code> — تأتي أيضًا كإضافة مستقلة لـ <a href="https://lmstudio.ai" target="_blank">LM Studio</a> على <a href="https://lmstudio.ai/webbrain/web-tools" target="_blank">webbrain/web-tools</a>. ثبّتها بـ <code>lms clone webbrain/web-tools</code> وفعّلها في أي محادثة LM Studio — أي نموذج يدعم استدعاء الأدوات يستطيع حينئذ استدعاء هاتين الأداتين دون تثبيت امتداد المتصفح. Node خالص، بلا متصفح headless. المصدر: <a href="https://github.com/webbrain-one/webbrain/tree/main/lmstudio-plugin" target="_blank">lmstudio-plugin/</a>.</p></div>
+        <div class="faq-answer"><p>نعم. أدوات الشبكة للقراءة فقط في WebBrain — <code>fetch_url</code> و <code>research_url</code> — تأتي أيضًا كإضافة مستقلة لـ <a href="https://lmstudio.ai" target="_blank">LM Studio</a> على <a href="https://lmstudio.ai/webbrain/web-tools" target="_blank">webbrain/web-tools</a>. ثبّتها بـ <code>lms clone webbrain/web-tools</code> وفعّلها في أي محادثة LM Studio — أي نموذج يدعم استدعاء الأدوات يستطيع حينئذ استدعاء هاتين الأداتين دون تثبيت امتداد المتصفح. Node خالص، بلا متصفح headless. المصدر: <a href="https://github.com/webbrain-one/webbrain/tree/main/integrations/lmstudio-plugin" target="_blank">integrations/lmstudio-plugin/</a>.</p></div>
       </details>
     </section>
     <section class="faq-topic" id="topic-browsers" data-faq-topic>
@@ -743,7 +871,7 @@
       </details>
       <details class="faq-question" id="disable-approval-questions" data-faq-item>
         <summary><span>إنه يطرح عليّ أسئلة كثيرة جدًا. هل يمكنني تعطيل ذلك؟</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
-        <div class="faq-answer"><p>مطالبات الموافقة هذه موجودة من أجل سلامتك. حتى على المواقع التي تثق بها، يمكن للجهات الخبيثة أن تقلّد تعليمات LLM أو تحقن محتوى يحاول جعل الوكيل ينفّذ نيابةً عنك أشياء لن توافق عليها. لذلك يطلب WebBrain موافقتك قبل الإجراءات ذات العواقب. إذا كنت لا تزال لا تريد المرور بهذه المطالبات، فاكتب <code>/dangerously-skip-permissions</code> في اللوحة الجانبية أو عطّلها: افتح الإضافة الجانبية، وانقر أيقونة العجلة في الرأس، وانتقل إلى تبويب <strong>الأذونات</strong> في <code>settings.html</code>، ثم أوقف خيار <strong>السؤال قبل الإجراءات ذات العواقب</strong>.</p></div>
+        <div class="faq-answer"><p>مطالبات الموافقة هذه موجودة من أجل سلامتك. حتى على المواقع التي تثق بها، يمكن للجهات الخبيثة أن تقلّد تعليمات LLM أو تحقن محتوى يحاول جعل الوكيل ينفّذ نيابةً عنك أشياء لن توافق عليها. لذلك يطلب WebBrain موافقتك قبل الإجراءات ذات العواقب. إذا كنت لا تزال لا تريد المرور بهذه المطالبات، فاكتب <code>/dangerously-skip-permissions</code> في اللوحة الجانبية أو عطّلها: افتح الإضافة الجانبية، وانقر أيقونة العجلة في الرأس، وانتقل إلى قسم <strong>الأذونات والخصوصية</strong> في <code>settings.html</code>، ثم أوقف خيار <strong>السؤال قبل الإجراءات ذات العواقب</strong>.</p></div>
       </details>
       <details class="faq-question" id="api-mutations" data-faq-item>
         <summary><span>هل يستدعي WebBrain واجهات API مباشرةً، أم يتعامل دائمًا عبر الواجهة؟</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
@@ -751,11 +879,11 @@
       </details>
       <details class="faq-question" id="profile" data-faq-item>
         <summary><span>كيف يعمل تعبئة الملف الشخصي تلقائيًا، وهل هي آمنة؟</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
-        <div class="faq-answer"><p>تعبئة الملف الشخصي تلقائيًا ميزة اختيارية في <strong>الإعدادات ← الذاكرة</strong>. تُدخل نبذة قصيرة — الاسم، البريد المهني، الشركة، وكلمة مرور <em>للاستعمال لمرّة واحدة</em> للتسجيلات منخفضة المخاطر — وتفعّلها. عند التفعيل، يُلحق WebBrain هذا النص بـ prompt النظام للوكيل ليملأ نماذج التسجيل دون السؤال في كل مرة.</p><p>يُخزَّن النص <strong>بصيغة نصية واضحة</strong> في التخزين المحلي للمتصفح. <strong>لا</strong> يُرسَل إلى مشروع WebBrain، لكنه <strong>يُرسَل</strong> إلى مزوّد LLM الذي ضبطته على كل دور كجزء من prompt النظام. مُعطّل افتراضيًا.</p><p><strong>لا تضع كلمات مرور حسابات مهمة</strong> هنا (Google، Apple، iCloud، البنوك، SSO العمل، البريد الرئيسي). هذه الحسابات يجب أن تستخدم 2FA، ولا يجدر تسليمها لوكيل أصلًا. الاستخدام المقصود كلمة مرور للاستعمال لمرة واحدة تعيد استخدامها لتسجيلات النشرات البريدية والتجارب المجانية.</p></div>
+        <div class="faq-answer"><p>تساعد بيانات الملف الشخصي الاختيارية مثل الاسم أو بريد العمل في ملء النماذج.</p><p>هذه الميزة معطلة افتراضيًا. عند تفعيلها، يُخزَّن نص الملف الشخصي دون تشفير في متصفحك ويُضمَّن كسياق في طلبات مزود النموذج الذي تختاره، بما في ذلك WebBrain Compass المستضاف عند اختياره. لا تُدخل كلمات مرور حقيقية أو معاد استخدامها أو أسرارًا أخرى.</p><p>تُشفّر المزامنة السحابية الاختيارية الملف الشخصي قبل رفعه، وهي منفصلة عن طلبات النموذج.</p></div>
       </details>
       <details class="faq-question" id="screenshot-redaction" data-faq-item>
         <summary><span>هل يضمن إعداد تعتيم لقطات الشاشة عدم وصول بياناتي الخاصة أبدًا إلى نموذج رؤية سحابي؟</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
-        <div class="faq-answer"><p>لا — فهو يقلّل من التعرّض ولا يُعدّ ضمانًا. عند تفعيله (<strong>الإعدادات ← متقدم ← تعتيم لقطات الشاشة</strong>، معطّل افتراضيًا)، يقوم WebBrain بتغبيش حقول النماذج والنص الذي يبدو كعنوان بريد إلكتروني أو رقم هاتف في كل لقطة شاشة <em>قبل</em> إرسالها إلى نموذج رؤية. يعمل الكشف بالكامل على جهازك باستخدام استدلالات DOM؛ ولا يُنقل أي شيء إضافي.</p><p><strong>هذا تعتيم بأفضل جهد ومن نوع fail-open.</strong> إذا تعذّر على كاشف التعتيم العمل على صفحة ما — مثلًا مباشرة بعد التنقل، أو في عارضات PDF، أو على صفحات المتصفح المقيّدة — فستُرسل لقطة الشاشة كما هي <em>دون تعتيم</em> بدلًا من إلغاء مهمتك. المحتوى الذي لا تستطيع استدلالات DOM رؤيته (نص مرسوم على عنصر canvas، بيانات شخصية داخل الصور، عناصر واجهة غير معتادة) قد يفلت أيضًا. كما أن الإعداد يغطي لقطات الشاشة فقط: <em>نص</em> الصفحة المُرسل إلى النموذج لا يُعتَّم به.</p><p><strong>للحصول على خصوصية كاملة في الرؤية، استخدم نموذجًا محليًا.</strong> مع مزوّد دون اتصال مثل llama.cpp أو Ollama، لا تغادر لقطات الشاشة ونص الصفحة جهازك أبدًا، وبالتالي لا يوجد شيء لتعتيمه أصلًا — وهذا هو الإعداد الوحيد الذي تُضمن فيه الخصوصية. راجع "هل يمكنني استخدام WebBrain بدون اتصال بالإنترنت بالكامل؟" أعلاه.</p><p><strong>ليس لديك جهاز قادر على تشغيل نموذج محلي يدعم الرؤية؟</strong> حلّ وسط جيد هو استخدام نموذج محلي صغير للتخطيط واستدعاء الأدوات (خفيف بما يكفي لمعالج/بطاقة رسومات متواضعة) مع مزوّد سحابي لاستدعاءات الرؤية الفرعية، مع تفعيل تعتيم لقطات الشاشة. يبقى حديثك ونص الصفحة على جهازك، وكل لقطة شاشة تُرسَل إلى الرؤية السحابية تكون قد غُبِّشت فيها حقول النماذج والبريد/الهاتف المكتشَف مسبقًا — تعرّض أقل في السحابة دون الحاجة إلى عتاد لنموذج رؤية محلي كامل. اضبط هذا التقسيم ضمن <strong>المزوّدون ← الرؤية</strong> (راجع "كيف يُبقي WebBrain فواتير LLM السحابية تحت السيطرة؟" أعلاه).</p></div>
+        <div class="faq-answer"><p>لا — فهو يقلّل من التعرّض ولا يُعدّ ضمانًا. عند تفعيله (<strong>الإعدادات ← الأذونات والخصوصية ← إخفاء المحتوى الحساس في لقطات الشاشة</strong>، معطّل افتراضيًا)، يقوم WebBrain بتغبيش حقول النماذج والنص الذي يبدو كعنوان بريد إلكتروني أو رقم هاتف في كل لقطة شاشة <em>قبل</em> إرسالها إلى نموذج رؤية. يعمل الكشف بالكامل على جهازك باستخدام استدلالات DOM؛ ولا يُنقل أي شيء إضافي.</p><p><strong>هذا تعتيم بأفضل جهد ومن نوع fail-open.</strong> إذا تعذّر على كاشف التعتيم العمل على صفحة ما — مثلًا مباشرة بعد التنقل، أو في عارضات PDF، أو على صفحات المتصفح المقيّدة — فستُرسل لقطة الشاشة كما هي <em>دون تعتيم</em> بدلًا من إلغاء مهمتك. المحتوى الذي لا تستطيع استدلالات DOM رؤيته (نص مرسوم على عنصر canvas، بيانات شخصية داخل الصور، عناصر واجهة غير معتادة) قد يفلت أيضًا. كما أن الإعداد يغطي لقطات الشاشة فقط: <em>نص</em> الصفحة المُرسل إلى النموذج لا يُعتَّم به.</p><p><strong>للحصول على خصوصية كاملة في الرؤية، استخدم نموذجًا محليًا.</strong> مع مزوّد دون اتصال مثل llama.cpp أو Ollama، لا تغادر لقطات الشاشة ونص الصفحة جهازك أبدًا، وبالتالي لا يوجد شيء لتعتيمه أصلًا — وهذا هو الإعداد الوحيد الذي تُضمن فيه الخصوصية. راجع "هل يمكنني استخدام WebBrain بدون اتصال بالإنترنت بالكامل؟" أعلاه.</p><p><strong>ليس لديك جهاز قادر على تشغيل نموذج محلي يدعم الرؤية؟</strong> حلّ وسط جيد هو استخدام نموذج محلي صغير للتخطيط واستدعاء الأدوات (خفيف بما يكفي لمعالج/بطاقة رسومات متواضعة) مع مزوّد سحابي لاستدعاءات الرؤية الفرعية، مع تفعيل تعتيم لقطات الشاشة. يبقى حديثك ونص الصفحة على جهازك، وكل لقطة شاشة تُرسَل إلى الرؤية السحابية تكون قد غُبِّشت فيها حقول النماذج والبريد/الهاتف المكتشَف مسبقًا — تعرّض أقل في السحابة دون الحاجة إلى عتاد لنموذج رؤية محلي كامل. اضبط هذا التقسيم ضمن <strong>الإعدادات ← النماذج ← الرؤية</strong> (راجع "كيف يُبقي WebBrain فواتير LLM السحابية تحت السيطرة؟" أعلاه).</p></div>
       </details>
       <details class="faq-question" id="page-context" data-faq-item>
         <summary><span>هل يرسل WebBrain شجرة DOM كاملة إلى نموذج الذكاء الاصطناعي؟</span><span class="faq-question-mark" aria-hidden="true"></span></summary>
@@ -779,12 +907,31 @@
     <div class="wb-footer-row">
       <div class="wb-footer-links">
         <a href="/ar/">إضافة المتصفح</a>
+      <details class="wb-footer-usecases">
+        <summary>حالات الاستخدام<span class="wb-footer-usecases-caret" aria-hidden="true">▴</span></summary>
+        <div class="wb-footer-usecases-list">
+          <a href="/support-email-actions/ar/" lang="ar" dir="auto">نفّذ تعليمات الدعم التي وصلتك بالبريد الإلكتروني</a>
+          <a href="/ai-coupon-finder/ar/" lang="ar" dir="auto">اعثر على أكواد الخصم بنقرة واحدة</a>
+          <a href="/ai-grocery-shopping/ar/" lang="ar" dir="auto">من فكرة الوجبة إلى سلة المشتريات</a>
+          <a href="/use-cases/summarize-python-packages/ar/" lang="ar" dir="auto">لخّص حزمة Python على PyPI</a>
+          <a href="/use-cases/make-flashcards-from-wikipedia/ar/" lang="ar" dir="auto">اصنع بطاقات حفظ من مقال على ويكيبيديا</a>
+          <a href="/use-cases/summarize-court-opinions/ar/" lang="ar" dir="auto">لخّص رأيًا قضائيًا على Justia</a>
+          <a href="/use-cases/read-sec-filings/ar/" lang="ar" dir="auto">تحقق من صافي المبيعات في إقرار 10-K على SEC EDGAR</a>
+          <a href="/use-cases/summarize-pubchem-compounds/ar/" lang="ar" dir="auto">لخّص مركبًا على PubChem</a>
+          <a href="/use-cases/read-patent-claims/ar/" lang="ar" dir="auto">اقرأ مطالبات براءة اختراع بلغة واضحة</a>
+          <a href="/use-cases/extract-job-requirements/ar/" lang="ar" dir="auto">استخرج الراتب ومتطلبات الوظيفة</a>
+          <a href="/use-cases/summarize-property-listings/ar/" lang="ar" dir="auto">لخّص إعلان عقار</a>
+          <a href="/use-cases/trace-news-sources/ar/" lang="ar" dir="auto">تتبّع خبرًا إلى مصدره</a>
+          <a href="/use-cases/check-hotel-cancellation-rules/ar/" lang="ar" dir="auto">تحقق من قواعد إلغاء حجز الفندق</a>
+        </div>
+      </details>
         <a href="/websites/">للمواقع الإلكترونية</a>
-        <a href="/companion/ar/">Companion لسطح المكتب</a>
+        <a href="/desktop/ar/">سطح المكتب</a>
         <a href="/research/">الأبحاث</a>
-        <a href="/docs/">المستندات</a>
+        <a href="/docs/ar/">المستندات</a>
         <a href="/docs/ar/faq/">الأسئلة الشائعة</a>
         <a href="/blog/">المدونة</a>
+        <a href="/ambassadors/">السفراء</a>
         <a href="/privacy">سياسة الخصوصية</a>
         <a href="https://github.com/webbrain-one/webbrain/issues" target="_blank" rel="noopener">أبلغ عن خلل</a>
         <a href="https://github.com/webbrain-one/webbrain/blob/main/LICENSE" target="_blank" rel="noopener">رخصة GPL-3.0</a>
@@ -808,19 +955,30 @@
       const themeButton = document.querySelector('[data-theme-toggle]');
       const sidebarButton = document.querySelector('[data-sidebar-toggle]');
       const languageSelect = document.querySelector('[data-faq-language]');
-      const languageRoutes = Object.freeze({"en":"/docs/faq/","es":"/docs/es/faq/","fr":"/docs/fr/faq/","tr":"/docs/tr/faq/","zh":"/docs/zh/faq/","ru":"/docs/ru/faq/","uk":"/docs/uk/faq/","ar":"/docs/ar/faq/","ja":"/docs/ja/faq/","ko":"/docs/ko/faq/","id":"/docs/id/faq/","th":"/docs/th/faq/","ms":"/docs/ms/faq/","tl":"/docs/tl/faq/","he":"/docs/he/faq/","hi":"/docs/hi/faq/","pt":"/docs/pt/faq/","vi":"/docs/vi/faq/","bn":"/docs/bn/faq/","fa":"/docs/fa/faq/","nl":"/docs/nl/faq/","de":"/docs/de/faq/"});
+      const languageRoutes = Object.freeze({"en":"/docs/faq/","hi":"/docs/hi/faq/","es":"/docs/es/faq/","fr":"/docs/fr/faq/","tr":"/docs/tr/faq/","zh":"/docs/zh/faq/","ru":"/docs/ru/faq/","uk":"/docs/uk/faq/","ar":"/docs/ar/faq/","ja":"/docs/ja/faq/","ko":"/docs/ko/faq/","id":"/docs/id/faq/","th":"/docs/th/faq/","ms":"/docs/ms/faq/","tl":"/docs/tl/faq/","he":"/docs/he/faq/","pt":"/docs/pt/faq/","vi":"/docs/vi/faq/","bn":"/docs/bn/faq/","fa":"/docs/fa/faq/","nl":"/docs/nl/faq/","de":"/docs/de/faq/","az":"/docs/az/faq/","el":"/docs/el/faq/","ku":"/docs/ku/faq/","bg":"/docs/bg/faq/","ro":"/docs/ro/faq/","ka":"/docs/ka/faq/"});
       const searchInput = document.querySelector('[data-faq-search]');
       const emptyState = document.querySelector('[data-faq-empty]');
       const topics = Array.from(document.querySelectorAll('[data-faq-topic]'));
 
       function setTheme(theme, persist) {
         root.dataset.theme = theme;
-        themeButton.textContent = theme === 'dark' ? '☀' : '☾';
         if (persist) try { localStorage.setItem('webbrain-theme', theme); } catch (_) {}
       }
       setTheme(root.dataset.theme === 'light' ? 'light' : 'dark', false);
       themeButton.addEventListener('click', function () {
-        setTheme(root.dataset.theme === 'light' ? 'dark' : 'light', true);
+        const next = root.dataset.theme === 'light' ? 'dark' : 'light';
+        setTheme(next, true);
+        const incoming = themeButton.querySelector(next === 'light' ? '.icon-moon' : '.icon-sun');
+        const outgoing = themeButton.querySelector(next === 'light' ? '.icon-sun' : '.icon-moon');
+        [incoming, outgoing].forEach(function (el) {
+          el.classList.remove('icon-rise-in', 'icon-set-out');
+          void el.offsetWidth;
+        });
+        incoming.classList.add('icon-rise-in');
+        outgoing.classList.add('icon-set-out');
+      });
+      themeButton.addEventListener('animationend', function (e) {
+        e.target.classList.remove('icon-rise-in', 'icon-set-out');
       });
 
       languageSelect.addEventListener('change', function () {

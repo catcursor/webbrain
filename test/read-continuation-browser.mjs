@@ -1,15 +1,192 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { chromium, firefox } from 'playwright';
+import { installModelStub } from './semantic-decision-stub.mjs';
+import { sharedBrowsers } from './lib/shared-browsers.mjs';
+import { scaled } from './lib/time-budget.mjs';
+
+const browsers = sharedBrowsers([chromium, firefox]);
 
 for (const [build, engine] of [['chrome', chromium], ['firefox', firefox]]) {
   const { Agent } = await import(`../src/${build}/src/agent/agent.js`);
   const { getToolsForMode } = await import(`../src/${build}/src/agent/tools.js`);
 
-  test(`${build}: real expanded-tree continuations and bounded prose requests reach the content handler`, { timeout: 60000 }, async () => {
-    const browser = await engine.launch({ headless: true });
+  test(`${build}: a denied document or a redirected visible credential form can substantiate an incomplete Ask read`, async () => {
+    const baseForm = '<form><input name="user"><input name="password" type="password"><button>Continue</button></form>';
+    let writes = 0;
+    const site = createServer((req, res) => {
+      if (req.method !== 'GET') writes++;
+      if (req.url === '/private' || req.url === '/redirect-public') {
+        res.writeHead(302, { location: req.url === '/private' ? '/entry' : '/public' });
+        res.end(); return;
+      }
+      res.writeHead(req.url === '/denied' ? 403 : 200, { 'content-type': 'text/html' });
+      res.end(req.url === '/entry' ? '<main>' + baseForm + '</main>' : '<main><h1>Public information</h1><a href="/entry">Sign in</a></main>');
+    });
+    await new Promise(resolve => site.listen(0, '127.0.0.1', resolve));
+    const origin = 'http://127.0.0.1:' + site.address().port;
+    const browser = await browsers.lease(engine), context = await browser.newContext();
+    try {
+      await context.addInitScript(() => {
+        const listeners = [];
+        window.chrome = window.browser = { runtime: { getURL: file => file, sendMessage: async () => ({}),
+          onMessage: { addListener: listener => listeners.push(listener) } } };
+        window.sampleAccess = () => new Promise(resolve => {
+          for (const fn of listeners) if (fn({ target: 'content', action: 'ask_read_barrier' }, {}, resolve) === true) break;
+        });
+      });
+      const script = await fs.readFile(new URL(`../src/${build}/src/content/content.js`, import.meta.url), 'utf8');
+      const page = await context.newPage();
+      const open = async pathname => { await page.goto(origin + pathname); await page.addScriptTag({ content: script }); };
+      const sample = async () => {
+        const value = await page.evaluate(() => window.sampleAccess());
+        assert.ok(value && Object.hasOwn(value, 'kind'), 'content handler returned a typed observation');
+        return value.kind ? value : null;
+      };
+      await open('/redirect-public');
+      assert.equal(await sample(), null, 'benign redirect and a login link');
+      await open('/entry');
+      assert.equal(await sample(), null, 'credential UI alone is not proof that anything was refused');
+      await open('/private');
+      const barrier = await sample();
+      assert.equal(barrier?.kind, 'redirected_credential_form');
+      assert.deepEqual(Object.keys(barrier).sort(), ['documentToken', 'kind']);
+      for (const [attr, value] of [['hidden', ''], ['inert', ''], ['aria-hidden', 'true'], ['style', 'visibility:hidden'],
+        ['style', 'opacity:0'], ['style', 'position:absolute;left:-9999px']]) {
+        await page.locator('main').evaluate((el, [key, v]) => el.setAttribute(key, v), [attr, value]);
+        assert.equal(await sample(), null, attr + '=' + value);
+        await page.locator('main').evaluate((el, key) => el.removeAttribute(key), attr);
+      }
+      await page.evaluate(() => {
+        const cover = document.createElement('div');
+        cover.style.cssText = 'position:fixed;inset:0;background:white;z-index:100';
+        document.body.append(cover);
+      });
+      assert.equal(await sample(), null, 'an occluded credential form cannot stand in for the public foreground page');
+      await open('/denied');
+      const httpStatus = await page.evaluate(() => performance.getEntriesByType('navigation')[0].responseStatus);
+      assert.equal((await sample())?.kind ?? null, httpStatus === 403 ? 'http_403' : null);
+      assert.equal(writes, 0);
+    } finally {
+      await context.close();
+      await new Promise(resolve => { site.close(resolve); site.closeAllConnections(); });
+    }
+  });
+
+  // QA case G7 with the real content handlers: an Ask summary written from
+  // the first tree page of a long article is sent back once, the read its
+  // note names continues through the real read_page windows to the end, and
+  // the summary given then is accepted as it is.
+  test(`${build}: an Ask summary of a long article is sent back to the read that reaches its end`, { timeout: scaled(60000) }, async () => {
+    const browser = await browsers.lease(engine);
+    const context = await browser.newContext();
+    const url = 'https://owned-read.test/long-article';
+    const text = Array.from({ length: 120 }, (_, index) =>
+      `<p>Owned section ${index + 1}: ${'Placeholder history of one era for the fixture. '.repeat(4)}</p>`).join('');
+    await context.route(`${url}*`, route => route.fulfill({ contentType: 'text/html',
+      body: `<!doctype html><title>Owned long article</title><h1>Owned long article</h1><article>${text}<p>OWNED_ARTICLE_TAIL</p></article>` }));
+    await context.addInitScript(() => {
+      const listeners = [];
+      window.chrome = window.browser = { runtime: {
+        onMessage: { addListener: listener => listeners.push(listener) },
+        sendMessage: async () => ({}), getURL: file => file,
+      } };
+      window.deliverRead = message => new Promise(resolve => {
+        for (const listener of listeners) if (listener(message, {}, resolve) === true) break;
+      });
+    });
+    for (const file of ['accessibility-tree.js', 'content.js']) {
+      await context.addInitScript({ content: await fs.readFile(new URL(`../src/${build}/src/content/${file}`, import.meta.url), 'utf8') });
+    }
+    const page = await context.newPage();
+    const previousChrome = globalThis.chrome;
+    const previousBrowser = globalThis.browser;
+    const area = { get: async () => ({}), set: async () => {}, remove: async () => {} };
+    globalThis.chrome = globalThis.browser = {
+      runtime: { getURL: file => `extension://owned/${file}` },
+      storage: { local: area, session: area },
+      tabs: {
+        get: async id => ({ id, url, status: 'complete' }),
+        sendMessage: async (_id, message) => (['get_accessibility_tree', 'get_page_info_cdp'].includes(message.action)
+          ? page.evaluate(message => window.deliverRead(message), message) : {}),
+      },
+    };
+    try {
+      await page.goto(url);
+      const provider = { promptTier: 'full', contextWindow: 32000, supportsVision: false,
+        chat: async () => { throw new Error('Only fixed-choice questions reach the model here.'); } };
+      const agent = new Agent({ getActive: () => provider, getVisionProvider: async () => null });
+      Object.assign(agent, { _ensureGateSetting: async () => false, _skipPermissionGate: true, _currentUrl: async () => url,
+        _persist: () => {}, _persistNow: async () => true });
+      agent._rememberMastodonObservation = agent._recordProgressObservation = async () => null;
+      agent._autoRecordProgressAction = () => null;
+      const questions = installModelStub(agent, { decide: kind => (kind === 'page_read_scope' ? 'whole_page' : null) });
+      const execute = agent.executeTool.bind(agent);
+      agent.executeTool = (tabId, name, args, ...rest) => (name === 'done'
+        ? Promise.resolve({ done: true, summary: args.summary }) : execute(tabId, name, args, ...rest));
+      const task = 'Summarize this page.';
+      const schemas = new Map(getToolsForMode('ask', { tier: 'full' }).map(tool => [tool.function.name, tool.function.parameters]));
+      const summary = 'The article covers every owned section, from the first to the last.';
+      let sequence = 0;
+      // One Ask run per tab: the model reads the first part with `firstTool`,
+      // answers, and then follows the read the note names.
+      for (const [tab, firstTool, firstArgs, expectedTool] of [[1, 'get_accessibility_tree', {}, 'get_accessibility_tree'],
+        [2, 'read_page', { includeChrome: false }, 'read_page']]) {
+        const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: task }];
+        agent.conversationModes.set(tab, 'ask');
+        agent.conversations.set(tab, messages);
+        await agent._beginReadCompleteness(tab, task, {});
+        const call = async (name, args) => {
+          const id = `owned-article-${++sequence}`;
+          messages.push({ role: 'assistant', content: null, tool_calls: [{ id, function: { name, arguments: JSON.stringify(args) } }] });
+          const outcome = await agent._executeToolBatch(tab, messages.at(-1).tool_calls, messages, () => {}, provider, null,
+            new Set(['done', 'read_page', 'get_accessibility_tree']), sequence, {}, schemas);
+          const result = messages.find(message => message.role === 'tool' && message.tool_call_id === id);
+          return { outcome, shown: agent._unwrapUntrusted(result.content) };
+        };
+        const first = JSON.parse((await call(firstTool, firstArgs)).shown);
+        assert.equal(first.hasMore, true, `The real article takes more than one ${firstTool} result`);
+        const sentBack = await call('done', { summary });
+        assert.equal(sentBack.outcome.action, 'continue', `A summary from the first ${firstTool} result is sent back`);
+        const note = JSON.parse(sentBack.shown).error;
+        const named = note.match(/Call (read_page|get_accessibility_tree)\((\{[^\n]*?\})\) now/);
+        assert.ok(named, note);
+        assert.equal(named[1], expectedTool, note);
+        // The named read is the continuation the first result returned: the
+        // tree's own, or the next read_page window in the largest windows.
+        assert.deepEqual(JSON.parse(named[2]), expectedTool === 'read_page'
+          ? { ...first.continuationArgs, limit: 6000 } : first.continuationArgs, note);
+        let tool = named[1];
+        let args = JSON.parse(named[2]);
+        let content = first.text ?? first.pageContent;
+        for (let windows = 1; ; windows++) {
+          const shown = JSON.parse((await call(tool, args)).shown);
+          assert.notEqual(shown.invalidToolArguments, true, `${tool}(${JSON.stringify(args)}) is a valid call`);
+          content += shown.text ?? shown.pageContent;
+          if (!shown.hasMore) break;
+          assert.ok(windows < 40, 'Each continuation makes forward progress');
+          ({ continuationArgs: args } = shown);
+        }
+        assert.match(content, /OWNED_ARTICLE_TAIL/, 'The named read reaches the real end of the article');
+        const accepted = await call('done', { summary });
+        assert.equal(accepted.outcome.action, 'return');
+        assert.equal(accepted.outcome.value, summary, `A summary of the whole article (${firstTool}) gets no caveat`);
+      }
+      assert.deepEqual(questions.map(question => question.kind), ['page_read_scope'],
+        'The same request is read once and remembered');
+    } finally {
+      globalThis.chrome = previousChrome;
+      globalThis.browser = previousBrowser;
+      await context.close();
+      await browser.close();
+    }
+  });
+
+  test(`${build}: real expanded-tree continuations and bounded prose requests reach the content handler`, { timeout: scaled(60000) }, async () => {
+    const browser = await browsers.lease(engine);
     const context = await browser.newContext();
     const url = 'https://owned-read.test/document';
     const text = Array.from({ length: 400 }, (_, index) =>
@@ -153,7 +330,7 @@ ${documentRows.map(rowMarkup).join('')}</table>
 ${[['DISTRACTOR-A', '901', '100', 'Different µ'], ['DISTRACTOR-B', '902', '101', 'Never inventory']].map(rowMarkup).join('')}</table>`;
 
 async function withTableDispatch(engine, build, callback) {
-  const browser = await engine.launch({ headless: true });
+  const browser = await browsers.lease(engine);
   try {
     const context = await browser.newContext();
     const url = 'https://owned-table.test/literal-inventory';
@@ -195,7 +372,7 @@ async function withTableDispatch(engine, build, callback) {
 
 for (const [build, engine] of [['chrome', chromium], ['firefox', firefox]]) {
   test(`${build}: actual table dispatch preserves all 172 shuffled literal rows and refuses missing requested IDs`,
-    { timeout: 60000 }, () => withTableDispatch(engine, build, async (_page, extract, url) => {
+    { timeout: scaled(60000) }, () => withTableDispatch(engine, build, async (_page, extract, url) => {
       const args = { type: 'tables', caption: 'Inventory exact literals', columns: tableColumns };
       const full = await extract(args);
       assert.equal(full.success, true);
@@ -231,7 +408,7 @@ for (const [build, engine] of [['chrome', chromium], ['firefox', firefox]]) {
     }));
 
   test(`${build}: table dispatch rejects ambiguous captions and malformed explicit selection`,
-    { timeout: 60000 }, () => withTableDispatch(engine, build, async (page, extract) => {
+    { timeout: scaled(60000) }, () => withTableDispatch(engine, build, async (page, extract) => {
       const args = { type: 'tables', columns: tableColumns };
       const ambiguous = await extract(args);
       assert.equal(ambiguous.success, false);
@@ -254,7 +431,7 @@ for (const [build, engine] of [['chrome', chromium], ['firefox', firefox]]) {
     }));
 
   test(`${build}: table dispatch refuses complete overlimit snapshots and preserves legacy extraction`,
-    { timeout: 60000 }, () => withTableDispatch(engine, build, async (page, extract) => {
+    { timeout: scaled(60000) }, () => withTableDispatch(engine, build, async (page, extract) => {
       const legacy = await extract({ type: 'tables' });
       assert.equal(legacy.length, 2);
       assert.equal(legacy[0].rows.length, 173);
@@ -290,7 +467,7 @@ for (const [build, engine] of [['chrome', chromium], ['firefox', firefox]]) {
 
 for (const [build, engine] of [['chrome', chromium], ['firefox', firefox]]) {
   test(`${build}: real Agent extract_data and done transport recheck exact table references and native secret headers`,
-    { timeout: 60000 }, () => withTableDispatch(engine, build, async (page, _extract, url) => {
+    { timeout: scaled(60000) }, () => withTableDispatch(engine, build, async (page, _extract, url) => {
       const { Agent } = await import(`../src/${build}/src/agent/agent.js`);
       const previousChrome = globalThis.chrome, previousBrowser = globalThis.browser;
       const area = { get: async () => ({}), set: async () => {}, remove: async () => {} };
